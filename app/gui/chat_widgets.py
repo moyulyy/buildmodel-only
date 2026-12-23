@@ -14,7 +14,8 @@ from typing import Any
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QFont, QFontMetrics, QPixmap
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
+    QRadioButton, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from ..core.attachments import format_size
@@ -96,6 +97,7 @@ TOOL_DISPLAY_NAMES: dict[str, str] = {
     "plan_amorphous_protocol": "规划非晶 AIMD 协议",
     "build_amorphous_structure": "构建非晶结构（五段 AIMD）",
     "calculate_rdf": "计算径向分布函数 RDF",
+    "ask_user": "向用户提问确认",
 }
 
 # 需要在参数摘要中优先展示的键（按顺序）
@@ -952,6 +954,278 @@ class TurnFooter(QLabel):
         )
 
 
+def format_question_answers(answers: list[dict[str, Any]]) -> str:
+    """把交互问题答案格式化为简短可读文本。"""
+    lines: list[str] = []
+    for idx, ans in enumerate(answers or [], start=1):
+        if not isinstance(ans, dict):
+            continue
+        q = str(ans.get("question") or ans.get("id") or f"问题 {idx}")
+        selected = [str(x) for x in (ans.get("selected") or []) if str(x).strip()]
+        custom = str(ans.get("custom") or "").strip()
+        parts: list[str] = []
+        if selected:
+            parts.append("、".join(selected))
+        if custom:
+            parts.append(f"自定义：{custom}")
+        lines.append(f"{idx}. {q} → {'；'.join(parts) if parts else '（未回答）'}")
+    return "\n".join(lines)
+
+
+class QuestionBlock(QFrame):
+    """交互式提问卡片：支持单选、多选、自定义填空；提交后触发 answered 信号继续流程。"""
+
+    answered = Signal(dict)
+    cancelled = Signal()
+
+    def __init__(
+        self, payload: dict[str, Any], *, answers: list[dict[str, Any]] | None = None,
+        status: str = "pending", interactive: bool = True, parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.payload = dict(payload or {})
+        self.interaction_id = str(self.payload.get("interaction_id") or "")
+        self.questions = [q for q in (self.payload.get("questions") or []) if isinstance(q, dict)]
+        self._status = str(status or "pending")
+        self._interactive = bool(interactive) and self._status == "pending"
+        self._controls: dict[str, list[tuple[str, Any]]] = {}
+        self._line_edits: dict[str, QLineEdit] = {}
+        self._groups: list[QButtonGroup] = []
+        self._finished = not self._interactive
+        self.setObjectName("QuestionCard")
+        self._apply_style()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(7)
+        # 标题行
+        head = QHBoxLayout()
+        head.setSpacing(6)
+        icon = QLabel()
+        icon.setPixmap(icons.pixmap("circle-help", COLORS["accent_hover"], 15))
+        head.addWidget(icon)
+        title = str(self.payload.get("title") or "需要与您确认")
+        self._title = QLabel(title)
+        self._title.setStyleSheet(f"color: {COLORS['text']}; font-size: 12.5px; font-weight: 700;")
+        head.addWidget(self._title)
+        self._badge = QLabel("")
+        head.addWidget(self._badge)
+        head.addStretch(1)
+        root.addLayout(head)
+        reason = str(self.payload.get("reason") or "").strip()
+        if reason:
+            rlabel = QLabel(reason)
+            _wrap_label(rlabel)
+            rlabel.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            rlabel.setStyleSheet(f"color: {COLORS['text_soft']}; font-size: 11.5px;")
+            root.addWidget(rlabel)
+        # 问题列表
+        for q in self.questions:
+            qid = str(q.get("id") or f"q{len(self._controls) + 1}")
+            box = QFrame()
+            box.setObjectName("QuestionItem")
+            box.setStyleSheet(
+                f"#QuestionItem {{ background: {COLORS['surface_sunken']}; border: 1px solid {COLORS['border']}; border-radius: 9px; }}"
+            )
+            lay = QVBoxLayout(box)
+            lay.setContentsMargins(10, 8, 10, 8)
+            lay.setSpacing(4)
+            header = str(q.get("header") or "").strip()
+            qtext = str(q.get("question") or "").strip()
+            required = bool(q.get("required", True))
+            prefix = f"【{header}】" if header else ""
+            qlabel = QLabel(f"{prefix}{qtext}" + (" *" if required else "（可选）"))
+            _wrap_label(qlabel)
+            qlabel.setStyleSheet(f"color: {COLORS['text']}; font-size: 12px; font-weight: 600;")
+            lay.addWidget(qlabel)
+            options = [o for o in (q.get("options") or []) if isinstance(o, dict) and o.get("label")]
+            multiple = bool(q.get("multiple", False))
+            controls: list[tuple[str, Any]] = []
+            group = QButtonGroup(self) if (options and not multiple) else None
+            if group is not None:
+                group.setExclusive(True)
+                self._groups.append(group)
+            default = set(str(x) for x in (q.get("default") or []))
+            for opt in options:
+                label = str(opt.get("label") or "")
+                desc = str(opt.get("description") or "").strip()
+                if multiple:
+                    ctrl = QCheckBox(label)
+                    ctrl.setChecked(label in default)
+                else:
+                    ctrl = QRadioButton(label)
+                    if group is not None:
+                        group.addButton(ctrl)
+                    ctrl.setChecked(label in default)
+                ctrl.setStyleSheet(f"color: {COLORS['text']}; font-size: 11.5px;")
+                lay.addWidget(ctrl)
+                if desc:
+                    dl = QLabel(desc)
+                    _wrap_label(dl)
+                    dl.setStyleSheet(f"color: {COLORS['muted']}; font-size: 10.8px; padding-left: 22px;")
+                    lay.addWidget(dl)
+                controls.append((label, ctrl))
+            self._controls[qid] = controls
+            if bool(q.get("allow_custom", True)):
+                hint = QLabel("其他 / 自定义补充（可选）" if options else str(q.get("placeholder") or "请填写…"))
+                hint.setStyleSheet(f"color: {COLORS['muted']}; font-size: 10.8px;")
+                lay.addWidget(hint)
+                edit = QLineEdit()
+                edit.setPlaceholderText(str(q.get("placeholder") or "可输入自定义内容…"))
+                edit.setText(str(q.get("custom_default") or ""))
+                edit.setStyleSheet(
+                    f"QLineEdit {{ background: {COLORS['surface']}; color: {COLORS['text']};"
+                    f" border: 1px solid {COLORS['border']}; border-radius: 7px; padding: 4px 7px; font-size: 11.5px; }}"
+                )
+                lay.addWidget(edit)
+                self._line_edits[qid] = edit
+            root.addWidget(box)
+        # 校验/结果提示
+        self._msg = QLabel("")
+        _wrap_label(self._msg)
+        self._msg.setStyleSheet(f"color: {COLORS['danger']}; font-size: 11px;")
+        self._msg.setVisible(False)
+        root.addWidget(self._msg)
+        # 按钮行
+        footer = QHBoxLayout()
+        footer.setSpacing(6)
+        footer.addStretch(1)
+        self._cancel_btn = QPushButton(str(self.payload.get("cancel_label") or "取消并停止"))
+        self._cancel_btn.setFixedHeight(27)
+        self._cancel_btn.setStyleSheet(
+            f"QPushButton {{ background: transparent; color: {COLORS['muted']}; border: 1px solid {COLORS['border']};"
+            f" border-radius: 8px; padding: 2px 10px; font-size: 11.5px; }}"
+            f"QPushButton:hover {{ background: {COLORS['surface_alt']}; color: {COLORS['text']}; }}"
+        )
+        self._cancel_btn.clicked.connect(self._on_cancel)
+        footer.addWidget(self._cancel_btn)
+        self._submit_btn = QPushButton(str(self.payload.get("confirm_label") or "确认并继续"))
+        self._submit_btn.setFixedHeight(27)
+        self._submit_btn.setStyleSheet(
+            f"QPushButton {{ background: {COLORS['accent']}; color: #FFFFFF; border: none; border-radius: 8px;"
+            f" padding: 2px 12px; font-size: 11.5px; font-weight: 700; }}"
+            f"QPushButton:hover {{ background: {COLORS['accent_hover']}; }}"
+            f"QPushButton:disabled {{ background: {COLORS['border_strong']}; color: {COLORS['muted']}; }}"
+        )
+        self._submit_btn.clicked.connect(self._on_submit)
+        footer.addWidget(self._submit_btn)
+        root.addLayout(footer)
+        if not bool(self.payload.get("allow_cancel", True)) and self._interactive:
+            self._cancel_btn.setVisible(False)
+        if self._status == "answered":
+            self.set_result(answers or [], "answered")
+        elif self._status == "cancelled":
+            self.set_result([], "cancelled")
+        elif not self._interactive:
+            self._freeze("history-pending")
+
+    def _apply_style(self) -> None:
+        self.setStyleSheet(
+            f"#QuestionCard {{ background: {COLORS['surface']}; border: 1.5px solid {COLORS['accent']}; border-radius: 12px; }}"
+        )
+
+    def _set_badge(self, text: str, color: str) -> None:
+        self._badge.setText(text)
+        self._badge.setStyleSheet(f"color: {color}; font-size: 10.5px; font-weight: 600;")
+
+    def _freeze(self, status: str = "") -> None:
+        self._finished = True
+        for controls in self._controls.values():
+            for _label, ctrl in controls:
+                ctrl.setEnabled(False)
+        for edit in self._line_edits.values():
+            edit.setEnabled(False)
+        self._submit_btn.setVisible(False)
+        self._cancel_btn.setVisible(False)
+        if status == "history-pending":
+            self._set_badge("未回答（历史会话）", COLORS["muted"])
+            self._show_msg("该问题来自历史会话，未在当前会话中回答；如需继续请重新发起任务并提问。", COLORS["muted"])
+            self._status = "expired"
+
+    def _show_msg(self, text: str, color: str | None = None) -> None:
+        self._msg.setText(text)
+        self._msg.setStyleSheet(f"color: {color or COLORS['danger']}; font-size: 11px;")
+        self._msg.setVisible(bool(text))
+
+    def _collect_answers(self) -> list[dict[str, Any]]:
+        answers: list[dict[str, Any]] = []
+        for q in self.questions:
+            qid = str(q.get("id") or "")
+            selected: list[str] = []
+            for label, ctrl in self._controls.get(qid, []):
+                if ctrl.isChecked():
+                    selected.append(label)
+            if not bool(q.get("multiple", False)):
+                selected = selected[:1]
+            edit = self._line_edits.get(qid)
+            custom = edit.text().strip() if edit is not None else ""
+            answers.append({
+                "id": qid,
+                "header": str(q.get("header") or ""),
+                "question": str(q.get("question") or ""),
+                "selected": selected,
+                "custom": custom,
+            })
+        return answers
+
+    def _on_submit(self) -> None:
+        if not self._interactive or self._finished:
+            return
+        answers = self._collect_answers()
+        missing: list[str] = []
+        for q, ans in zip(self.questions, answers):
+            if bool(q.get("required", True)) and not ans.get("selected") and not ans.get("custom"):
+                missing.append(str(q.get("header") or q.get("question") or ans.get("id")))
+        if missing:
+            self._show_msg("请先回答必答问题：" + "；".join(missing[:3]), COLORS["danger"])
+            return
+        self._show_msg("", COLORS["danger"])
+        payload = {
+            "interaction_id": self.interaction_id,
+            "answers": answers,
+            "summary": format_question_answers(answers),
+            "status": "answered",
+        }
+        self._interactive = False
+        self.set_result(answers, "answered")
+        self.answered.emit(payload)
+
+    def _on_cancel(self) -> None:
+        if not self._interactive or self._finished:
+            return
+        self._interactive = False
+        self.set_result([], "cancelled")
+        self.cancelled.emit()
+
+    def set_result(self, answers: list[dict[str, Any]], status: str = "answered") -> None:
+        """把卡片设为已回答/已取消/失效状态（保持可读但不可修改）。"""
+        self._status = status
+        self._finished = True
+        if status == "answered":
+            self._freeze("answered")
+            self._set_badge("已回答", COLORS["success"])
+            summary = format_question_answers(answers)
+            self._show_msg("已确认并继续：\n" + summary if summary else "已确认并继续。", COLORS["success"])
+            # 历史回放时把选择状态还原到控件中
+            by_id = {str(a.get("id") or ""): a for a in (answers or []) if isinstance(a, dict)}
+            for q in self.questions:
+                qid = str(q.get("id") or "")
+                ans = by_id.get(qid)
+                if not ans:
+                    continue
+                selected = set(str(x) for x in (ans.get("selected") or []))
+                for label, ctrl in self._controls.get(qid, []):
+                    ctrl.setChecked(label in selected)
+                edit = self._line_edits.get(qid)
+                if edit is not None:
+                    edit.setText(str(ans.get("custom") or ""))
+        elif status == "cancelled":
+            self._freeze("cancelled")
+            self._set_badge("已取消", COLORS["warning"])
+            self._show_msg("已取消本次交互提问。", COLORS["warning"])
+        else:
+            self._freeze("expired")
+
+
 class WelcomeBlock(QFrame):
     """欢迎 / 空状态卡片：说明能力与输入方式。"""
 
@@ -972,6 +1246,7 @@ class WelcomeBlock(QFrame):
                 f"当前模型：<b>{html.escape(model_name)}</b>。我是专注建模与审查的主控智能体：可完成 <b>晶体获取 / 切面扩胞 / 吸附 / 异质结 / NEB 插点 / 模型审查 / 计算路径构建</b>，并展示思考与每次工具调用、实时更新 3D 视图。",
                 "• <b>表面建模</b>：从 MP-CIF 库取 Cu 体相 CIF，切 Cu(111) 4×4（真空 18 Å，固定底部 2 层），在中心位点吸附一个 CO 并审查模型",
                 "• <b>吸附构型构建智能体</b>：识别 spglib 对称性/局部配位环境不等效吸附位点（top/bridge/hollow fcc/hcp/hollow4），遍历吸附物单位点与多位点（双齿）模式构建尽可能全面且多样化的构型库；空间拓扑工具校验键长/键角/成键并去除近似重复构型",
+                "• <b>交互式提问组件</b>：遇到关键参数不明确/存在多种合理选择时，智能体会调用 ask_user 在会话中弹出问题卡片（单选/多选/自定义输入）；确认后自动继续后续建模/审查/保存步骤，可直接停止或取消",
                 "• <b>空间结构拓扑</b>：analyze_structure_topology 计算成键图、键长/键角、配位、环秩与 WL 拓扑哈希，并校验吸附物内部成键模板、表面成键接触与穿入基底等问题；deduplicate_adsorption_configurations 可对候选库去重归并",
                 "• <b>模型审查</b>：核查间距/重叠、成键与键长、吸附物内部键角、锚定接触与位点一致性、吸附约束（a/b ≥ 10 Å、真空 ≥ 15 Å、镜像距离 > 5 Å）、固定原子等；也可做几何测量、成键分析、对称性分析与结构对比",
                 "• <b>数据检索与格式转换</b>：MP 库没有的 CIF 可用 COD 在线检索（cod_search → cod_import_cif）或本地补充库（CoRE-COFs / Crystal_structures：local_structure_search → local_structure_import）；convert_structure 支持 CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB 互转",

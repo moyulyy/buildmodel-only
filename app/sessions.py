@@ -39,6 +39,16 @@ def _event_text(event: dict[str, Any]) -> str:
         return str(event.get("text") or "")
     if kind == "tool":
         return " ".join(str(x) for x in (event.get("name"), event.get("args"), (event.get("result") or {}).get("message") if isinstance(event.get("result"), dict) else ""))
+    if kind == "question":
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        parts = [str(payload.get("title") or ""), str(payload.get("reason") or "")]
+        for q in payload.get("questions") or []:
+            if isinstance(q, dict):
+                parts.append(str(q.get("header") or ""))
+                parts.append(str(q.get("question") or ""))
+                parts.extend(str(o.get("label") or "") for o in (q.get("options") or []) if isinstance(o, dict))
+        parts.append(str(event.get("answer_summary") or ""))
+        return " ".join(x for x in parts if x)
     if kind == "error":
         return f"{event.get('title', '')} {event.get('message', '')}"
     return ""
@@ -279,6 +289,39 @@ def _md_tool_event(event: dict[str, Any]) -> str:
     return "\n".join(parts).rstrip() + "\n"
 
 
+def _md_question_event(event: dict[str, Any]) -> str:
+    payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+    title = str(payload.get("title") or "需要确认")
+    status_cn = {"answered": "已回答", "cancelled": "已取消", "pending": "等待回答", "expired": "未回答（历史会话）"}
+    status = status_cn.get(str(event.get("status") or "pending"), str(event.get("status") or "pending"))
+    parts = [f"### 交互提问：{title}（{status}）", ""]
+    reason = str(payload.get("reason") or "").strip()
+    if reason:
+        parts += [reason, ""]
+    answers = {str(a.get("id") or ""): a for a in (event.get("answers") or []) if isinstance(a, dict)}
+    for idx, q in enumerate(payload.get("questions") or [], start=1):
+        if not isinstance(q, dict):
+            continue
+        qid = str(q.get("id") or f"q{idx}")
+        header = str(q.get("header") or "").strip()
+        text = str(q.get("question") or "").strip()
+        parts.append(f"{idx}. **{header + '：' if header else ''}{text}**")
+        options = [o for o in (q.get("options") or []) if isinstance(o, dict)]
+        if options:
+            parts.append("   - 选项：" + "；".join(str(o.get("label") or "") for o in options))
+        ans = answers.get(qid)
+        if ans:
+            selected = [str(x) for x in (ans.get("selected") or []) if str(x).strip()]
+            custom = str(ans.get("custom") or "").strip()
+            val_parts = []
+            if selected:
+                val_parts.append("、".join(selected))
+            if custom:
+                val_parts.append(f"自定义：{custom}")
+            parts.append("   - 回答：" + ("；".join(val_parts) if val_parts else "（未回答）"))
+    return "\n".join(parts).rstrip() + "\n"
+
+
 def _md_workflow_event(event: dict[str, Any]) -> str:
     payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
     title = str(payload.get("title") or "流程图")
@@ -365,6 +408,8 @@ def export_session_markdown(data: dict[str, Any]) -> str:
                 lines += ["## 智能体", "", text, ""]
         elif kind == "tool":
             lines.append(_md_tool_event(ev))
+        elif kind == "question":
+            lines.append(_md_question_event(ev))
         elif kind == "workflow":
             lines.append(_md_workflow_event(ev))
         elif kind == "notice":

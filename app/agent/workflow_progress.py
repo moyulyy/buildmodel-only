@@ -53,7 +53,7 @@ TOOL_CATEGORY: dict[str, str | None] = {
     "capture_viewer_screenshot": "screenshot",
     "close_document": "ignore", "list_docs": "ignore", "list_atoms": "ignore",
     "get_structure_info": "ignore", "list_molecules": "ignore", "select_atoms": "ignore",
-    "clear_selection": "ignore", "present_workflow": "ignore",
+    "clear_selection": "ignore", "present_workflow": "ignore", "ask_user": "ignore",
 }
 
 CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -156,7 +156,7 @@ _READONLY_REQUIRED_EXCLUDE = {
     "inspect_slab", "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures",
     "cod_search", "local_structure_library_info", "local_structure_search", "plan_amorphous_protocol",
     "find_inequivalent_adsorption_sites", "analyze_structure_topology", "deduplicate_adsorption_configurations",
-    "list_adsorption_candidates",
+    "list_adsorption_candidates", "ask_user",
 }
 
 

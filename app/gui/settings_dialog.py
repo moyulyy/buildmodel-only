@@ -478,6 +478,8 @@ class SettingsDialog(SheetDialog):
             "Quenching → Equilibration），严格校验温度/时间/步数与段间结构连续性，温度/步长/每段步数或时长可自由修改（stages/steps/durations_ps）；"
             "calculate_rdf 计算径向分布函数 RDF 与配位数（支持立方/非立方任意周期晶胞 PBC、总 RDF 与偏 RDF、CSV/PNG）评估非晶状态。"
             "CHGNet 计算严格按需授权：未明确要求使用 CHGNet 时工具层会阻止启动计算，只生成/检查/保存模型（dry_run 规划不启动计算）。<br><br>"
+            "<b>交互式提问组件</b>：ask_user 在会话中插入单选/多选/自定义输入问题卡片（可必答/默认选项/取消），适用于关键参数不确定或存在多种合理方案的场景；"
+            "本轮暂停等待，用户提交后自动把答案返回给智能体并继续后续建模/审查/保存步骤；问题与回答会随会话保存/导出。<br><br>"
             "<b>吸附体系约束</b>：表面 a、b ≥ 10 Å（特殊 8–10 Å 可接受，不得更小）；c 方向真空 ≥ 15 Å；吸附物与周期镜像距离 &gt; 5 Å。<br><br>"
             "<b>核心算法参考</b>：Sci-Circle 构建菜单（cleave-surface、水盒子、NEB IDPP 等）、Binary-heterojunction（UP/DN 晶格矢量匹配）、"
             "sc 系列工具（fixatom、split-POSCAR、idpp_win、MK-MOLE 等）、Vasper 与 vasp-agent（界面与交互思路）。<br><br>"

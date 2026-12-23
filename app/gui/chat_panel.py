@@ -23,8 +23,8 @@ from ..paths import DATA_DIR
 from ..settings import agent_llm, agent_settings, llm_configured
 from . import icons
 from .chat_widgets import (
-    AssistantMessage, ErrorBlock, NoticeBlock, StreamingNarration, ThinkingBlock, ToolBlock, TurnFooter,
-    UserMessage, WelcomeBlock,
+    AssistantMessage, ErrorBlock, NoticeBlock, QuestionBlock, StreamingNarration, ThinkingBlock, ToolBlock,
+    TurnFooter, UserMessage, WelcomeBlock, format_question_answers,
 )
 from .flowchart import FloatingFlowchart, FlowchartCard
 from .image_utils import ClickableImageLabel, load_scaled_pixmap
@@ -414,6 +414,8 @@ class ChatPanel(QWidget):
         self._round_images: list[dict[str, Any]] = []
         # 异步 CHGNet 任务等待（严格串行后台任务；QTimer 轮询状态，界面保持可操作）
         self._pending_tool: dict[str, Any] | None = None
+        # 交互式提问等待（ask_user 暂停当前轮，用户提交问题卡片后继续后续步骤）
+        self._pending_question: dict[str, Any] | None = None
         self._pending_timer = QTimer(self)
         self._pending_timer.setInterval(300)
         self._pending_timer.timeout.connect(self._on_pending_timer)
@@ -742,6 +744,7 @@ class ChatPanel(QWidget):
             self._update_progress_ui()
             self._status.setVisible(False)
             self._pending_tool = None
+            self._pending_question = None
             self._pending_timer.stop()
             self._content_render_pending = ""
             self._content_render_timer.stop()
@@ -899,6 +902,12 @@ class ChatPanel(QWidget):
             if isinstance(progress_workflow, dict) and progress_workflow.get("steps"):
                 payload = progress_workflow
             return FlowchartCard(payload)
+        if kind == "question":
+            qpayload = ev.get("payload") if isinstance(ev.get("payload"), dict) else {}
+            return QuestionBlock(
+                qpayload, answers=ev.get("answers") if isinstance(ev.get("answers"), list) else None,
+                status=str(ev.get("status") or "pending"), interactive=False,
+            )
         if kind == "notice":
             return NoticeBlock(str(ev.get("text") or ""), str(ev.get("kind") or "info"))
         if kind == "error":
@@ -976,6 +985,7 @@ class ChatPanel(QWidget):
             self._tool_notify_timer.stop()
             self._pending_timer.stop()
             self._pending_tool = None
+            self._pending_question = None
         except Exception:
             pass
         super().closeEvent(event)
@@ -1111,6 +1121,7 @@ class ChatPanel(QWidget):
         self._history.clear()
         self._events.clear()
         self._pending_tool = None
+        self._pending_question = None
         self._pending_timer.stop()
         self._reset_content_render()
         self._thinking_pending = ""
@@ -1798,6 +1809,11 @@ class ChatPanel(QWidget):
                 tool_result = execute_tool(self.controller, name, args)
             except Exception as exc:  # noqa: BLE001
                 tool_result = {"ok": False, "message": f"工具执行异常：{type(exc).__name__}: {exc}"}
+            if name == "ask_user" and isinstance(tool_result, dict) and tool_result.get("ok"):
+                qdata = tool_result.get("data") if isinstance(tool_result.get("data"), dict) else {}
+                if qdata.get("pending_interaction"):
+                    self._begin_pending_question(idx, call, name, args, qdata, block, t0)
+                    return
             # CHGNet 计算 / 非晶构建为后台串行任务：若返回 job_id 且仍在排队/运行，则用 QTimer 异步轮询直至完成
             if name in chgnet_tools.ASYNC_CHGNET_TOOLS and isinstance(tool_result, dict) and tool_result.get("ok"):
                 data = tool_result.get("data") if isinstance(tool_result.get("data"), dict) else {}
@@ -1816,8 +1832,141 @@ class ChatPanel(QWidget):
             idx += 1
         self._finish_tool_batch()
 
+    def _begin_pending_question(
+        self, idx: int, call: dict[str, Any], name: str, args: dict[str, Any],
+        data: dict[str, Any], block: ToolBlock | None, started_at: float,
+    ) -> None:
+        """由 ask_user 工具触发：移除占位工具卡，插入交互式问题卡片并暂停当前轮。"""
+        if block is not None:
+            try:
+                self._vbox.removeWidget(block)
+                block.setParent(None)
+                block.deleteLater()
+            except Exception:
+                pass
+        payload = {
+            "interaction_id": str(data.get("interaction_id") or ""),
+            "title": str(data.get("title") or "需要与您确认"),
+            "reason": str(data.get("reason") or ""),
+            "questions": [q for q in (data.get("questions") or []) if isinstance(q, dict)],
+            "allow_cancel": bool(data.get("allow_cancel", True)),
+            "confirm_label": str(data.get("confirm_label") or "确认并继续"),
+            "cancel_label": str(data.get("cancel_label") or "取消并停止"),
+        }
+        call_id = str(call.get("id") or f"call_{self._turn_rounds}_{idx}")
+        event: dict[str, Any] = {
+            "type": "question",
+            "payload": payload,
+            "answers": None,
+            "status": "pending",
+            "tool_call_id": call_id,
+            "time": datetime.now().strftime("%H:%M"),
+        }
+        widget = QuestionBlock(payload, interactive=True)
+        widget.answered.connect(lambda result, w=widget: self._on_question_answered(w, result))
+        widget.cancelled.connect(lambda w=widget: self._on_question_cancelled(w))
+        self._add_widget(widget, event=event)
+        self._pending_question = {
+            "idx": int(idx), "call": call, "name": name, "args": args, "widget": widget, "event": event,
+            "payload": payload, "t0": float(started_at), "call_id": call_id,
+        }
+        self._status.setVisible(True)
+        self._status.setText("⏳ 等待您在交互问题组件中选择/填写并确认后继续…")
+        self._auto_scroll = True
+        self._scroll_soon()
+        self._notify_changed()
+
+    def _on_question_answered(self, widget: QuestionBlock, result_payload: dict[str, Any]) -> None:
+        pending = self._pending_question
+        if pending is None or widget is not pending.get("widget"):
+            return
+        if not self._busy:
+            return
+        answers = [dict(a) for a in (result_payload.get("answers") or []) if isinstance(a, dict)]
+        summary = str(result_payload.get("summary") or "").strip() or format_question_answers(answers)
+        interaction_id = str(result_payload.get("interaction_id") or pending["payload"].get("interaction_id") or "")
+        event = pending["event"]
+        event["answers"] = answers
+        event["answer_summary"] = summary
+        event["status"] = "answered"
+        event["answered_at"] = time.time()
+        try:
+            widget.set_result(answers, "answered")
+        except Exception:
+            pass
+        self._pending_question = None
+        self._auto_scroll = True
+        self._scroll_soon()
+        self._notify_changed()
+        tool_result = {
+            "ok": True,
+            "message": "用户已通过交互问题组件确认：\n" + (summary or "（已确认）"),
+            "data": {
+                "interaction_id": interaction_id, "answered": True, "status": "answered",
+                "answers": answers, "summary": summary,
+            },
+        }
+        idx = int(pending["idx"])
+        self._finish_tool_call(
+            idx, pending["call"], "ask_user", pending["args"], tool_result, None, float(pending["t0"]),
+            record_event=False,
+        )
+        self._status.setVisible(True)
+        self._status.setText("✅ 已收到用户确认，继续执行后续步骤…")
+        try:
+            self._run_tool_at(idx + 1)
+        except Exception as exc:  # noqa: BLE001
+            msg = f"用户回答后继续执行失败：{type(exc).__name__}: {exc}"
+            self._add_widget(NoticeBlock(msg, "error"), event={"type": "notice", "text": msg, "kind": "error"})
+            self._finish_turn("失败")
+
+    def _on_question_cancelled(self, widget: QuestionBlock) -> None:
+        pending = self._pending_question
+        if pending is None or widget is not pending.get("widget"):
+            return
+        self._cancel_pending_question()
+
+    def _cancel_pending_question(self) -> None:
+        pending = self._pending_question
+        if pending is None:
+            return
+        self._pending_question = None
+        event = pending["event"]
+        event["status"] = "cancelled"
+        event["answers"] = []
+        try:
+            pending["widget"].set_result([], "cancelled")
+        except Exception:
+            pass
+        interaction_id = str(pending["payload"].get("interaction_id") or "")
+        idx = int(pending["idx"])
+        tool_result = {
+            "ok": False,
+            "message": "用户取消了交互式提问，未提供选择；本次执行已停止。",
+            "data": {"interaction_id": interaction_id, "status": "cancelled", "answers": []},
+        }
+        self._finish_tool_call(
+            idx, pending["call"], "ask_user", pending["args"], tool_result, None, float(pending["t0"]),
+            record_event=False,
+        )
+        calls = list(self._tool_calls_batch or [])
+        for j in range(idx + 1, len(calls)):
+            call = calls[j]
+            call_id = str(call.get("id") or f"call_{self._turn_rounds}_{j}")
+            self._history.append({
+                "role": "tool", "tool_call_id": call_id,
+                "content": "用户取消了交互式提问并停止本次执行，该工具调用未执行。",
+            })
+        self._tool_calls_batch = []
+        self._round_images = []
+        self._auto_scroll = True
+        self._scroll_soon()
+        self._notify_changed()
+        self._finish_turn("已取消")
+
     def _finish_tool_call(self, idx: int, call: dict[str, Any], name: str, args: dict[str, Any],
-                          tool_result: dict[str, Any], block: ToolBlock, started_at: float) -> None:
+                          tool_result: dict[str, Any], block: ToolBlock | None, started_at: float,
+                          *, record_event: bool = True) -> None:
         duration = max(0.0, time.perf_counter() - started_at)
         original_data = tool_result.get("data") if isinstance(tool_result, dict) and isinstance(tool_result.get("data"), dict) else {}
         if isinstance(original_data, dict) and original_data.get("image_data_url") and original_data.get("image_path"):
@@ -1828,7 +1977,8 @@ class ChatPanel(QWidget):
                 "height": original_data.get("height"),
             })
         public_result = _sanitize_tool_result(tool_result)
-        block.finish(public_result, duration)
+        if block is not None:
+            block.finish(public_result, duration)
         # 仅会改变工作区文件的工具才刷新左侧目录树（只读工具不再触发文件树重建，减少卡顿）
         if name in WORKSPACE_CHANGING_TOOLS:
             self._notify_workspace_changed()
@@ -1845,7 +1995,7 @@ class ChatPanel(QWidget):
             stored_result = json.loads(json.dumps(public_result, ensure_ascii=False, default=str))
         except Exception:
             stored_result = {"ok": bool(public_result.get("ok")), "message": str(public_result.get("message") or "")}
-        if not self._loading:
+        if not self._loading and record_event:
             self._events.append({
                 "type": "tool", "name": name, "args": json.loads(json.dumps(args, ensure_ascii=False, default=str)),
                 "result": stored_result, "seconds": round(duration, 3),
@@ -1863,7 +2013,7 @@ class ChatPanel(QWidget):
                     self._set_floating_flowchart(wf_payload)
         else:
             self._progress_on_tool_end(name, public_result)
-        if isinstance(original_data, dict) and original_data.get("image_path"):
+        if isinstance(original_data, dict) and original_data.get("image_path") and block is not None:
             try:
                 block.set_expanded(True)
             except Exception:
@@ -2121,6 +2271,7 @@ class ChatPanel(QWidget):
             self._add_widget(TurnFooter(text), event={"type": "footer", "text": text})
         self._pending_timer.stop()
         self._pending_tool = None
+        self._pending_question = None
         self._flush_thinking()
         self._reset_content_render()
         self._tool_notify_timer.stop()
@@ -2137,6 +2288,9 @@ class ChatPanel(QWidget):
         self._notify_changed()
 
     def _stop_generation(self) -> None:
+        if getattr(self, "_pending_question", None) is not None:
+            self._cancel_pending_question()
+            return
         if self._pending_tool is not None:
             self._cancel_pending_wait()
             msg = "已停止等待 CHGNet 任务（任务仍在后台串行队列中运行/排队，可稍后查看输出文件）"

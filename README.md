@@ -1,12 +1,25 @@
 # 建模助手（Catalyst Builder Agent）
 
-> **当前版本：v2.5.0**（2026-12-23）｜专注表面催化结构建模、模型审查、吸附构型构建与数据/格式/非晶构建的本地 PySide6 + 3Dmol 桌面应用，无 Web 服务器，配置仅保存在本机 `config.ini`。**CHGNet 计算仅在用户明确要求时启动，否则只生成/检查/保存模型。**
+> **当前版本：v2.6.0**（2026-12-23）｜专注表面催化结构建模、模型审查、吸附构型构建与数据/格式/非晶构建的本地 PySide6 + 3Dmol 桌面应用，无 Web 服务器，配置仅保存在本机 `config.ini`。**CHGNet 计算仅在用户明确要求时启动，否则只生成/检查/保存模型；不确定的关键参数可通过会话内交互式问题组件确认后继续。**
 >
-> 仓库：<https://github.com/moyulyy/buildmodel-only> ｜ 发布：[v2.5.0](https://github.com/moyulyy/buildmodel-only/releases/tag/v2.5.0)
+> 仓库：<https://github.com/moyulyy/buildmodel-only> ｜ 发布：[v2.6.0](https://github.com/moyulyy/buildmodel-only/releases/tag/v2.6.0)
 
 建模助手是面向计算化学 / 表面催化建模的**本地桌面智能体**：Python + PySide6 原生窗口 + 内嵌 3Dmol 3D 视图（`QWebEngineView` + `QWebChannel` 进程内桥接，**不启动任何 Web 服务器**）。左侧「文件 / 会话」分段面板、中间 3D 结构视图、右侧「智能体」消息流对话；既可用中文自然语言驱动 LLM 智能体自动调用工具，也可用顶部菜单栏「构建 / 编辑」图形对话框逐步操作，还内置**离线命令模式**。
 
-**功能范围**：建模与审查（切晶面 / 超胞 / 晶格 / 吸附 / 原子编辑 / 异质结 / NEB 插点 / 水盒子 / 分子生成 / 模型审查 / 几何测量 / 成键分析 / 对称性 / 结构对比 / 计算路径）＋ **吸附构型构建智能体**（对称性不等效位点识别、吸附物单位点/多位点结合模式遍历、尽可能全面且多样化的吸附构型库、空间结构拓扑校验与近似重复构型归并、候选库浏览与侧车元数据恢复；**只生成模型，不自动触发计算**）＋ **COD 在线 CIF 检索**（补充 MP 库找不到的 CIF）＋ **本地补充结构库**（`data/CoRE-COFs_1242-v7.0`、`data/Crystal_structures-master`）＋ **结构格式互转**（CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB）＋ **三个 CHGNet 计算器工具**（固定晶胞弛豫 `chgnet_relax`、变胞体相优化 `chgnet_bulk`、单点能 `chgnet_single_point`，默认弛豫力收敛 `fmax=0.05 eV/Å`，内置运行器不引用外部路径；**仅用户明确要求使用 CHGNet 时才启动，否则工具层阻止计算、只生成/检查/保存模型**）＋ **非晶结构构建智能体**（五段首尾连接熔融-淬火 CHGNet AIMD 协议，温度/步长/步数等参数均可自由修改；非 dry_run 同样仅明确要求时提交）＋ **RDF 径向分布函数工具**（支持立方/非立方任意周期晶胞 PBC，用于评估非晶状态）。不包含振动频率/ZPE-TS、NEB 能垒、能量台阶图、结构出图、写报告、知识库与语音输入。
+**功能范围**：建模与审查（切晶面 / 超胞 / 晶格 / 吸附 / 原子编辑 / 异质结 / NEB 插点 / 水盒子 / 分子生成 / 模型审查 / 几何测量 / 成键分析 / 对称性 / 结构对比 / 计算路径）＋ **吸附构型构建智能体**（对称性不等效位点识别、吸附物单位点/多位点结合模式遍历、尽可能全面且多样化的吸附构型库、空间结构拓扑校验与近似重复构型归并、候选库浏览与侧车元数据恢复；**只生成模型，不自动触发计算**）＋ **交互式提问确认组件 `ask_user`**（会话内单选/多选/自定义输入问题卡片，用户确认后自动继续后续步骤）＋ **COD 在线 CIF 检索**（补充 MP 库找不到的 CIF）＋ **本地补充结构库**（`data/CoRE-COFs_1242-v7.0`、`data/Crystal_structures-master`）＋ **结构格式互转**（CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB）＋ **三个 CHGNet 计算器工具**（固定晶胞弛豫 `chgnet_relax`、变胞体相优化 `chgnet_bulk`、单点能 `chgnet_single_point`，默认弛豫力收敛 `fmax=0.05 eV/Å`，内置运行器不引用外部路径；**仅用户明确要求使用 CHGNet 时才启动，否则工具层阻止计算、只生成/检查/保存模型**）＋ **非晶结构构建智能体**（五段首尾连接熔融-淬火 CHGNet AIMD 协议，温度/步长/步数等参数均可自由修改；非 dry_run 同样仅明确要求时提交）＋ **RDF 径向分布函数工具**（支持立方/非立方任意周期晶胞 PBC，用于评估非晶状态）。不包含振动频率/ZPE-TS、NEB 能垒、能量台阶图、结构出图、写报告、知识库与语音输入。
+
+---
+
+## v2.6.0 主要更新（会话内交互式提问确认组件）
+
+- **新增 `ask_user` 交互式提问工具**：当关键参数不明确、存在多种合理方案或需要用户拍板时，智能体调用 `ask_user` 在会话消息流中插入**结构化问题卡片**（而非只发文字提问后停下）：
+  - 一次支持 1–6 个问题；每题可设置 `question` / `header`、`options`（含选项说明）、`multiple`（单选/多选）、`allow_custom`（其他/自定义输入）、`required`（必答/可选）、`default`（默认选中）、`placeholder`；卡片可带 `title` / `reason`、`confirm_label` / `cancel_label`、`allow_cancel`。
+  - 工具返回 `pending_interaction` 后本轮暂停，`ChatPanel` 移除占位工具卡并显示 `QuestionBlock` 交互组件；输入区保持停止按钮可用。
+  - 用户提交后，答案（`answers` 列表 + 可读 `summary`）作为 `ask_user` 工具结果写回 LLM 历史，**自动继续执行后续建模/审查/保存步骤**（`_run_tool_at(idx+1)` → 后续工具/下一轮 LLM），不会重复提问或卡住；若用户点击取消或停止，本次执行结束并标记已取消。
+  - 问题/回答作为 `type="question"` 事件写入会话：支持会话保存/恢复回放（已回答只读显示；历史中未回答的问题标记失效，避免无上下文的伪继续）、会话 Markdown/JSON 导出与全文搜索；已回答答案也会进入任务锚点/进度台账。
+  - 已加入计划模式只读工具集合（计划阶段也可用组件确认关键信息）；统一主控/确认计划提示词明确要求：**关键分歧无法合理默认时用 `ask_user` 确认，用户提交后直接继续后续步骤；常规可默认步骤不要滥用提问**。
+- GUI 增加 `QuestionBlock` 交互卡片（单选/多选/自定义输入/必答校验/默认选项/按钮状态），欢迎页/帮助/关于同步说明。
+- 测试增至 **69 项**，全部通过；新增 `ask_user` 规范化/非法输入/计划模式放行测试，以及离屏 Qt 集成测试（弹出卡片→选择/多选/自定义填写→提交→答案写入工具历史→自动继续下一轮；取消/停止；会话回放与 Markdown 导出）。工具总数 **73 个**，智能体 **8 个**；`python main.py --check` 与 GUI 离屏 smoke 通过。
 
 ---
 
@@ -82,7 +95,7 @@ python main.py path\to\POSCAR      # 启动并打开指定结构
 python main.py --check             # 检查依赖与核心模块导入
 # 或双击 run.bat（无控制台窗口）；排查启动问题双击 run_debug.bat
 
-# 单元测试（67 项）
+# 单元测试（69 项）
 python -m unittest discover -s tests -v
 ```
 
@@ -227,9 +240,13 @@ python -m unittest discover -s tests -v
 
 **测试覆盖**：spglib 不等效位点与 Cu(100)/Cu(110) hollow4、Pt(111)、Au 掺杂 Cu(111) 多元素/对称性破缺表面、CO 单位点 C/O × 四类位点与多位点（两锚定原子均成键）、高度自适应、COOH 三个非等价锚定环境（C、羰基 O、羟基 O）与三个锚定对、COOH 0/90° 方位角构型区分与 chemistry_score/priority、空间拓扑校验（压入表面/拉断 C–O/CH3OH 键角异常/WL 哈希置换不变/图同构路径 vs 星形）、对称等价位点精确去重、多吸附物联合校验与碰撞检测、候选文件/侧车/summary 输出、`audit_model` 与 `analyze_structure_topology` 检查打开文档与候选文件、近似重复复制微扰归并、工作流进度推进。
 
----
+### 8. 交互式提问组件（`ask_user`）
 
----
+- **使用场景**：关键参数不明确、存在多种合理方案或需要用户决定后再继续时（如晶面/位点/单多位点模式取舍、吸附物范围、是否包含某步骤等），智能体调用 `ask_user`，在会话消息流中弹出交互式问题卡片；**不会只发一句文字提问就结束回合**。
+- **参数**：`title`、`reason`、`questions`（1–6 个，每个含 `question`、`header`、`options`（标签/说明）、`multiple`、`allow_custom`、`required`、`default`、`placeholder`）、`allow_cancel`、`confirm_label`、`cancel_label`。支持纯选项单选/多选、带“其他/自定义”输入、纯填空问题。
+- **交互流程**：工具返回 `pending_interaction` → 本轮暂停并显示 `QuestionBlock` 卡片（默认选中、必答校验、提交/取消按钮）→ 用户提交后答案（`answers` + 可读 `summary`）写入工具结果 → 智能体自动继续后续建模/审查/保存/汇总步骤；点击「取消并停止」或输入区「停止」则结束本轮并标记取消。
+- **会话与导出**：问题与回答保存为 `type="question"` 事件；切换/恢复会话时已回答卡片只读展示答案，历史未回答问题标为失效以免无上下文继续；支持会话 Markdown/JSON 导出与全文搜索。
+- **只读属性**：`ask_user` 不修改结构/文件，已加入计划模式只读工具集合（计划阶段也可先用组件确认关键信息）；普通可合理默认的常规步骤不应滥用提问。
 
 ## 功能总览（建模 / 审查 / 吸附构型构建与拓扑 / 路径 / 数据 / 格式 / CHGNet / 非晶 / RDF）
 
@@ -244,6 +261,7 @@ python -m unittest discover -s tests -v
 | **原子编辑 / 整理** | 增删改查、按元素/层/z/固定状态筛选、固定/取消固定、切分（T/F、层、片段、元素、选中）、平移、旋转、折回晶胞、移除吸附物 | 编辑菜单 | `add_atom`、`modify_atoms`、`delete_atoms`、`list_atoms`、`get_structure_info`、`select_atoms`、`clear_selection`、`fix_atoms`、`unfix_atoms`、`split_structure`、`translate_structure`、`rotate_structure`、`wrap_atoms`、`strip_adsorbates` |
 | **分子 / 异质结 / NEB / 水盒子** | MK-MOLE 式 LLM 生成分子 POSCAR / 46 个本地模板；2–4 层异质结直接堆叠、UP/DN 晶格匹配与共格应变构建；IDPP/线性 NEB 插点与写出；TIP3P/SPC 水盒子 | 构建菜单 | `build_molecule`、`list_molecules`、`hetero_stack`、`lattice_match`、`build_hetero_from_match`、`neb_interpolate`、`write_neb_images`、`build_water_box` |
 | **模型审查** | 原子间距/重叠、成键与键长统计、配位数/孤立原子、吸附物内部成键与内部键角、锚定接触与位点核对、吸附约束（a/b、真空、镜像距离）、slab 厚度/底部/真空、固定原子；Markdown 报告，可用 `doc` 指定文档 | 构建 / 智能体 → 模型审查；建完模型自动审查兜底 | `audit_model`；离线：`模型审查` |
+| **交互式提问确认** | `ask_user` 在会话中插入单选/多选/自定义输入问题卡片（必答校验/默认选项/取消）；提交后自动继续后续步骤并回写答案；会话保存/回放/导出支持；只能提问不修改结构/文件 | 对话消息流内交互卡片 | `ask_user`（计划模式只读放行） |
 | **建模分析** | Slab 指标与约束校验、几何测量（距离/键角/二面角，最小镜像，多组）、成键分析、spglib 对称性（空间群/点群/操作/Wyckoff/独立位点）、结构对比（组成/晶格差异/位移 RMSD）、**空间结构拓扑计算与吸附物校验**（周期成键图、键长/键角/配位/连通分量/环秩/孤立原子/重叠、WL 图哈希；内部成键模板图同构与键长偏差、表面接触过短、穿入顶层；阈值 surface_min_factor/internal_min_factor/penetration_tolerance 可调；多吸附物分组联合校验与吸附物间碰撞检查） | 对话 | `inspect_slab`、`measure_geometry`、`analyze_bonds`、`analyze_symmetry`、`compare_structures`、`analyze_structure_topology`；离线：`slab 指标`、`成键分析`、`对称性`、`距离 1 2`、`键角 1 2 3`、`二面角 1 2 3 4` |
 | **CHGNet 计算（仅明确要求时）** | 三个内置计算器工具：固定晶胞弛豫（默认 fmax=0.05、保留固定原子）、变胞体相优化（默认 fmax=0.05）、单点能（能量/最大力/RMS 力/应力）；严格串行后台队列，对话自动异步等待；**未得到用户明确 CHGNet 请求时工具层阻止启动，只生成/检查模型** | 对话（仅明确要求） | `chgnet_relax`、`chgnet_bulk`、`chgnet_single_point` |
 | **非晶构建智能体** | 五段首尾连接熔融-淬火协议规划/严格校验 + CHGNet AIMD 执行；段间温度、时间、步数、位置/晶胞/速度连续；段边界连续性校验 | 对话 | `plan_amorphous_protocol`、`build_amorphous_structure` |
@@ -261,7 +279,7 @@ python -m unittest discover -s tests -v
 
 ## 计划模式（PLAN MODE）与流程图
 
-- 右侧对话使用**统一主控建模智能体**（全部 72 个工具开放）；**默认计划模式（只读）**：只放行只读工具（结构/文档查询、位点/终端、`audit_model`、`inspect_slab`、`analyze_bonds`、`analyze_structure_topology`、`analyze_symmetry`、`measure_geometry`、`compare_structures`、`find_inequivalent_adsorption_sites`、`deduplicate_adsorption_configurations`、`list_adsorption_candidates`、3D 截图、`mp_search`、`cod_search`、`local_structure_search`、`plan_amorphous_protocol`、目录树/路径检查等）与 `present_workflow`；写工具（切面/吸附/保存、`enumerate_adsorption_configurations`、`cod_import_cif`、`local_structure_import`、`convert_structure`、`build_calculation_paths`、`chgnet_*`、`build_amorphous_structure` 等）在执行层被拒绝；`chgnet_*`/非 dry_run 的非晶 AIMD 即使执行模式也需用户明确要求 CHGNet 计算才放行。**
+- 右侧对话使用**统一主控建模智能体**（全部 73 个工具开放）；**默认计划模式（只读）**：只放行只读工具（结构/文档查询、位点/终端、`audit_model`、`inspect_slab`、`analyze_bonds`、`analyze_structure_topology`、`analyze_symmetry`、`measure_geometry`、`compare_structures`、`find_inequivalent_adsorption_sites`、`deduplicate_adsorption_configurations`、`list_adsorption_candidates`、`ask_user`、3D 截图、`mp_search`、`cod_search`、`local_structure_search`、`plan_amorphous_protocol`、目录树/路径检查等）与 `present_workflow`；写工具（切面/吸附/保存、`enumerate_adsorption_configurations`、`cod_import_cif`、`local_structure_import`、`convert_structure`、`build_calculation_paths`、`chgnet_*`、`build_amorphous_structure` 等）在执行层被拒绝；`chgnet_*`/非 dry_run 的非晶 AIMD 即使执行模式也需用户明确要求 CHGNet 计算才放行。**
 - `present_workflow` 生成泳道流程图（横轴=操作次序，纵轴=智能体/工具泳道，如 MP-CIF / COD 检索 / 本地结构库 / 格式转换 / 建模工具 / 吸附构型构建 / 模型审查 / CHGNet / 非晶构建 / 主控智能体）；支持节点类型、`depends_on`、`true/false`、`loop_back`、`column`；三次贝塞尔大圆角 + 白色衬底 + 开放 V 形箭头；动态列间距/独立端口/独立通道/底部走线走廊防重叠；支持缩放、拖拽、适应窗口、100%、全屏（F11）、点击步骤详情。
 - 用户回复「确认执行」「按最终方案执行」「改完直接执行」等自动切执行模式并按最终方案连续执行；执行中模型停下询问时自动续跑（≤3 次/回合）；会话保存并恢复 `mode`、`workflow` 事件。
 
@@ -281,6 +299,7 @@ python -m unittest discover -s tests -v
 - **吸附构型工具** `app/agent/adsorbate_tools.py`：`find_inequivalent_adsorption_sites`（只读）、`enumerate_adsorption_configurations`（写 POSCAR/CIF/XYZ + `.meta.json` 侧车 + `summary.json/md`、可打开候选文档并写入吸附物元数据，支持 azimuth_angles/priority/精确去重，**不启动 CHGNet**）、`analyze_structure_topology`（只读，支持文档/候选文件/吸附物序号/模板、surface_min_factor/internal_min_factor/penetration_tolerance 阈值，自动多吸附物分组联合校验）、`deduplicate_adsorption_configurations`（只读，候选目录/文件列表近似重复归并，接入对称性空间匹配确认）、`list_adsorption_candidates`（只读候选库浏览/筛选，仅列模型）。
 - **候选侧车元数据** `app/core/candidate_meta.py`：`load_candidate_meta`（同名 `.meta.json` → 省略扩展名 `.meta.json` → 父目录 `summary.json`）、`candidate_to_adsorbate_entry`（恢复 0-based `added_indices`、位点/锚定/优先级等）、`candidate_doc_meta`；供 `open_structure`/GUI 重新打开候选文件时恢复吸附物元数据。
 - **CHGNet 显式授权** `app/agent/chgnet_tools.py`：`text_requests_chgnet` + `_chgnet_launch_guard`；`chgnet_relax` / `chgnet_bulk` / `chgnet_single_point` 及非 `dry_run` 的 `build_amorphous_structure` 未检测到 `controller.chgnet_explicit_request` 时直接返回阻止提示、不提交任务；`ChatPanel._handle_user_text` 按用户消息设置该标记并在计划确认时沿用制定计划时的明确 CHGNet 请求。
+- **交互式提问组件** `app/agent/interaction_tools.py`：`normalize_questions` / `build_interaction_payload` / `answers_to_summary` / `ask_user` 工具（1–6 问题、单选/多选/自定义、默认项/必答/取消）。`app/gui/chat_widgets.py:QuestionBlock` 渲染问题卡片并发出 `answered` / `cancelled` 信号；`app/gui/chat_panel.py` 在 `_run_tool_at` 拦截 `pending_interaction`，暂停当前轮并通过 `_begin_pending_question` / `_on_question_answered` / `_cancel_pending_question` 在用户提交后写入工具结果并调用 `_run_tool_at(idx+1)` 自动继续；`sessions.py` 支持 question 事件搜索与 Markdown 导出；`prompts.build_progress_ledger` 纳入已回答结论。
 - **RDF** `app/core/rdf.py`：ASE `neighbor_list('ijd', atoms, r_max)` 在任意三斜/立方周期晶胞平移枚举近邻；壳层体积 `4/3π(r_hi³−r_lo³)`，`g(r)=counts·V/(N_A·N_B·shell_vol)`；总 RDF 与元素对偏 RDF；第一峰/第一谷、配位数（累积计数/中心原子数）、长程尾部统计与非晶诊断。
 - **非晶协议** `app/core/amorphous.py`：`STAGE_ORDER` 五段、`PRESETS_PS`（image 20/55/50/60/75 ps；standard 2/5.5/5/6/7.5 ps；quick 0.2/0.55/0.5/0.6/0.75 ps）；`build_protocol` 生成 stages 与 segments（斜坡阶段步数整数分配并线性插值目标温度，首段起始=阶段起始，末段结束=阶段结束，子段首尾相连）；`validate_protocol` 校验阶段顺序/形态、温度首尾连接、时间/步数连续、steps×dt=duration、子段步数与时间守恒、总步数上限等；`format_protocol_markdown` 输出参数表与校验清单。
 - **AIMD 运行器** `app/core/chgnet_aimd_runner.py`：加载输入结构（format_convert 支持多格式）→ 校验协议 → 一次加载 CHGNet 模型 → 创建共享 `Trajectory` 与 `md_out.log` → 对每个 segment 调 `MolecularDynamics`（首段 `starting_temperature=low_temperature`，后续段 `starting_temperature=None` 复用当前 ASE Atoms 的 position/cell/momenta）→ 段边界断言/记录位置、晶胞、动量一致性 → 分小块运行并打印进度 → 汇总写出 `CONTCAR_amorphous`、`XDATCAR`、`OSZICAR`、`log.dat`、`protocol.json`（含 execution 阶段记录与连续性校验）、`chgnet_result.json`；同时支持参考脚本式单段 AIMD 参数。
@@ -330,17 +349,18 @@ buildmodel-only/
 │   │   ├── llm.py tools.py modeling_tools.py specialist_tools.py workflow_progress.py prompts.py offline.py path_agent.py
 │   │   ├── chgnet_tools.py         # 三个 CHGNet 计算器工具 + 非晶规划/构建工具（新增）
 │   │   ├── data_tools.py           # COD / 本地补充库 / 格式转换工具（新增）
-│   │   └── adsorbate_tools.py      # 吸附构型构建智能体工具：不等效位点/遍历构建/空间拓扑/去重（新增）
+│   │   ├── adsorbate_tools.py      # 吸附构型构建智能体工具：不等效位点/遍历构建/空间拓扑/去重（新增）
+│   │   └── interaction_tools.py    # 交互式提问工具 ask_user + 问题规范化/答案摘要（新增）
 │   └── gui/                        # main_window / chat_panel / chat_widgets / flowchart / viewer / dialogs / ...
 │       └── assets/                 # viewer.html, viewer.js, 3Dmol-min.js
-└── tests/test_core.py              # 67 项单元测试
+└── tests/test_core.py              # 69 项单元测试
 ```
 
 ---
 
 ## 测试与其他说明
 
-- 测试：`python -m unittest discover -s tests -v`（67 项，全部通过；覆盖 COD 参数与 mock 检索/导入、本地补充库检索/导入/格式转换、CIF→XSD/CAR/XYZ/PDB/POSCAR 往返、CHGNet 三工具注册/默认 fmax=0.05/串行队列与**显式授权守卫（未授权阻止、dry_run 豁免、意图识别）**、五段非晶协议校验与段间连续性/工具 dry_run、立方与非立方晶胞 RDF、spglib 不等效吸附位点/Cu(100)/Cu(110) hollow4/Pt(111)/Au 掺杂 Cu(111)、单/多位点吸附构型遍历、高度自适应与方位角采样、COOH 多锚定环境、化学优先级、空间拓扑校验（重叠/过短键/断键/异常键角/图同构/WL 哈希置换不变/可配置阈值）、对称性精确去重、多吸附物联合校验与碰撞检测、候选文件/侧车/summary 输出、候选库筛选与侧车元数据恢复、近似重复归并、吸附/拓扑工作流进度推进、run.bat CRLF 校验等）。
+- 测试：`python -m unittest discover -s tests -v`（69 项，全部通过；覆盖 COD 参数与 mock 检索/导入、本地补充库检索/导入/格式转换、CIF→XSD/CAR/XYZ/PDB/POSCAR 往返、CHGNet 三工具注册/默认 fmax=0.05/串行队列与**显式授权守卫（未授权阻止、dry_run 豁免、意图识别）**、五段非晶协议校验与段间连续性/工具 dry_run、立方与非立方晶胞 RDF、spglib 不等效吸附位点/Cu(100)/Cu(110) hollow4/Pt(111)/Au 掺杂 Cu(111)、单/多位点吸附构型遍历、高度自适应与方位角采样、COOH 多锚定环境、化学优先级、空间拓扑校验（重叠/过短键/断键/异常键角/图同构/WL 哈希置换不变/可配置阈值）、对称性精确去重、多吸附物联合校验与碰撞检测、候选文件/侧车/summary 输出、候选库筛选与侧车元数据恢复、近似重复归并、**ask_user 问题规范化与离屏 Qt 交互卡片（选择/多选/自定义/提交继续/取消/会话回放导出）**、吸附/拓扑工作流进度推进、run.bat CRLF 校验等）。
 - `config.ini` 含 LLM API Key 明文（已 `.gitignore`），请勿提交/分享；会话在 `data/sessions/`。
 - COD 检索需联网访问 `https://qiserver.ugr.es/cod/`；本地补充库、MP-CIF 与所有建模/审查/格式转换功能离线可用。
 - CHGNet 工具依赖本机 `chgnet` / `torch` 与可选 CUDA（`device=auto` 自动回退 CPU）；内置运行器均在本项目 `app/core/` 下，不引用外部 `ChGNetCalculater` 路径；输出写入输入结构所在目录。

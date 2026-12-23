@@ -1169,7 +1169,7 @@ class TestSpecialistAgents(unittest.TestCase):
     def test_plan_mode_guard_and_workflow(self):
         from app.agent import prompts, specialist_tools, tools
 
-        self.assertEqual(len(tools.TOOLS), 72)
+        self.assertEqual(len(tools.TOOLS), 73)
         # 计算 / 后处理 / 报告 / 知识库 / 语音相关工具已移除，仅保留建模与审查工具
         for removed in ("chgnet_check", "chgnet_freq", "chgnet_neb", "chgnet_wait_job",
                         "plot_energy_profile", "export_structure_image", "generate_research_report",
@@ -1183,7 +1183,7 @@ class TestSpecialistAgents(unittest.TestCase):
                      "chgnet_single_point", "plan_amorphous_protocol", "build_amorphous_structure", "calculate_rdf",
                      "find_inequivalent_adsorption_sites", "analyze_structure_topology",
                      "enumerate_adsorption_configurations", "deduplicate_adsorption_configurations",
-                     "list_adsorption_candidates"):
+                     "list_adsorption_candidates", "ask_user"):
             self.assertIn(name, tools.TOOLS, name)
         # 统一主控智能体：执行模式可用全部工具；计划模式仅只读 + 流程图
         self.assertIsNone(specialist_tools.allowed_tools_for("orchestrator", "execute"))
@@ -1196,7 +1196,7 @@ class TestSpecialistAgents(unittest.TestCase):
         for ro in ("audit_model", "inspect_slab", "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures",
                    "cod_search", "local_structure_library_info", "local_structure_search", "plan_amorphous_protocol",
                    "calculate_rdf", "find_inequivalent_adsorption_sites", "analyze_structure_topology",
-                   "deduplicate_adsorption_configurations", "list_adsorption_candidates"):
+                   "deduplicate_adsorption_configurations", "list_adsorption_candidates", "ask_user"):
             self.assertIn(ro, plan_allowed, ro)
         for rw in ("cleave_surface", "add_adsorbate", "save_structure", "wrap_atoms", "strip_adsorbates",
                    "create_directory", "create_directories", "build_calculation_paths", "mp_import_cif",
@@ -1222,6 +1222,7 @@ class TestSpecialistAgents(unittest.TestCase):
                       "find_inequivalent_adsorption_sites", "enumerate_adsorption_configurations",
                       "analyze_structure_topology", "deduplicate_adsorption_configurations",
                       "list_adsorption_candidates", "严格授权规则", "仅生成模型",
+                      "ask_user", "交互式提问", "交互式提问组件",
                       "吸附构型构建", "不等效", "空间拓扑", "WL 拓扑哈希"):
             self.assertIn(token, sys_prompt, token)
         for removed in ("plot_energy_profile", "generate_research_report", "export_structure_image",
@@ -2956,6 +2957,150 @@ class TestV25ModelOnlyOptimizations(unittest.TestCase):
             self.assertFalse(r_strict["ok"])
             self.assertEqual(r_strict["data"]["thresholds"]["surface_min_factor"], 1.1)
             self.assertIn("1.1", r_strict["message"])
+
+
+class TestV26InteractiveQuestions(unittest.TestCase):
+    """v2.6 交互式提问组件：ask_user 工具、会话内问题卡片、确认后继续执行、取消与会话导出。"""
+
+    def test_ask_user_tool_normalization_and_guard(self):
+        from app.agent import specialist_tools, tools
+
+        ctrl = TestV21Features._Dummy(Path(tempfile.gettempdir()))
+        res = tools.execute_tool(ctrl, "ask_user", {
+            "title": "参数确认",
+            "reason": "需要确认晶面与位点",
+            "questions": [
+                {"id": "facet", "question": "选择晶面", "options": ["Cu(111)", {"label": "Cu(100)", "description": "四方表面"}], "default": "Cu(111)"},
+                {"question": "选择位点", "options": "ontop;bridge;fcc", "multiple": True, "default": ["ontop", "bridge"]},
+                {"question": "附加说明", "allow_custom": True, "required": False},
+            ],
+        })
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(res.get("pending_interaction", False) or (res.get("data") or {}).get("pending_interaction"))
+        data = res["data"]
+        self.assertTrue(data["pending_interaction"])
+        self.assertEqual(data["title"], "参数确认")
+        self.assertEqual(len(data["questions"]), 3)
+        q0, q1, q2 = data["questions"]
+        self.assertEqual([o["label"] for o in q0["options"]], ["Cu(111)", "Cu(100)"])
+        self.assertEqual(q0["options"][1]["description"], "四方表面")
+        self.assertEqual(q0["default"], ["Cu(111)"])
+        self.assertEqual(q1["id"], "q2")
+        self.assertTrue(q1["multiple"])
+        self.assertEqual([o["label"] for o in q1["options"]], ["ontop", "bridge", "fcc"])
+        self.assertEqual(q1["default"], ["ontop", "bridge"])
+        self.assertTrue(q2["allow_custom"])
+        self.assertFalse(q2["required"])
+        # 非法问题
+        self.assertFalse(tools.execute_tool(ctrl, "ask_user", {"questions": []})["ok"])
+        self.assertFalse(tools.execute_tool(ctrl, "ask_user", {"questions": [{"question": "x", "options": [], "allow_custom": False}]})["ok"])
+        # 计划模式允许使用交互组件
+        self.assertIn("ask_user", specialist_tools.allowed_tools_for("orchestrator", "plan"))
+
+    def test_interactive_question_panel_answer_cancel_and_export(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
+        from PySide6.QtWidgets import QApplication, QCheckBox, QLineEdit, QRadioButton
+        from app.gui.chat_panel import ChatPanel
+        from app.gui.chat_widgets import QuestionBlock
+        from app import sessions
+
+        app = QApplication.instance() or QApplication([])
+        self.assertIsNotNone(app)
+        with tempfile.TemporaryDirectory(prefix="cb_qpanel_") as td:
+            ctrl = TestV21Features._Dummy(Path(td))
+            ctrl._on_chat_changed = lambda: None
+            panel = ChatPanel(ctrl)
+            starts: list[int] = []
+            panel._start_round = lambda *a, **k: starts.append(1)  # 不真正调用 LLM
+            panel._set_busy(True)
+            args = {
+                "title": "吸附构型参数确认",
+                "reason": "关键参数存在多种合理选择",
+                "questions": [
+                    {"id": "facet", "question": "选择晶面", "options": [{"label": "Cu(111)", "description": "密排面"}, {"label": "Cu(100)"}], "default": "Cu(111)"},
+                    {"id": "sites", "header": "位点", "question": "选择考察位点", "options": ["ontop", "bridge", "fcc", "hcp"], "multiple": True, "default": ["ontop", "bridge"]},
+                    {"id": "note", "question": "其他说明", "allow_custom": True, "required": False},
+                ],
+            }
+            panel._history.append({
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "call_ask", "type": "function", "function": {"name": "ask_user", "arguments": "{}"}}],
+            })
+            panel._tool_calls_batch = [{"id": "call_ask", "name": "ask_user", "arguments": json.dumps(args, ensure_ascii=False)}]
+            panel._run_tool_at(0)
+            self.assertIsNotNone(panel._pending_question)
+            self.assertEqual(starts, [])  # 等待用户回答，不继续下一轮
+            self.assertTrue(panel._busy)
+            blocks = [panel._vbox.itemAt(i).widget() for i in range(panel._vbox.count())]
+            qblocks = [w for w in blocks if isinstance(w, QuestionBlock)]
+            self.assertEqual(len(qblocks), 1)
+            qb = qblocks[0]
+            radio = {b.text(): b for b in qb.findChildren(QRadioButton)}
+            checks = {b.text(): b for b in qb.findChildren(QCheckBox)}
+            self.assertTrue(radio["Cu(111)"].isChecked())
+            self.assertTrue(checks["ontop"].isChecked() and checks["bridge"].isChecked())
+            # 修改选择 + 填写自定义说明；必答项已有默认选择但改为 Cu(100)
+            radio["Cu(100)"].setChecked(True)
+            checks["fcc"].setChecked(True)
+            edits = qb.findChildren(QLineEdit)
+            edits[0].setText("仅生成模型，不启动计算")
+            qb._on_submit()
+            self.assertIsNone(panel._pending_question)
+            self.assertEqual(len(starts), 1)  # 回答后继续后续步骤（触发下一轮 LLM/执行）
+            tool_msgs = [m for m in panel._history if m.get("role") == "tool"]
+            self.assertTrue(tool_msgs)
+            content = str(tool_msgs[-1].get("content") or "")
+            self.assertIn("Cu(100)", content)
+            self.assertIn("fcc", content)
+            self.assertIn("仅生成模型，不启动计算", content)
+            q_events = [ev for ev in panel._events if ev.get("type") == "question"]
+            self.assertEqual(len(q_events), 1)
+            self.assertEqual(q_events[0]["status"], "answered")
+            self.assertIn("Cu(100)", q_events[0]["answer_summary"])
+            # 会话历史回放：已回答卡片只读且显示答案；导出 Markdown 包含问题与回答
+            replay = panel._widget_from_event(q_events[0])
+            self.assertIsInstance(replay, QuestionBlock)
+            self.assertFalse(replay._interactive)
+            self.assertEqual(replay._status, "answered")
+            exported = sessions.export_session_markdown({
+                "id": "s_test", "title": "测试", "mode": "execute", "events": panel._events,
+                "llm_history": panel._history,
+            })
+            self.assertIn("交互提问", exported)
+            self.assertIn("Cu(100)", exported)
+            self.assertIn("仅生成模型，不启动计算", exported)
+            self.assertIn("选择晶面", sessions._event_text(q_events[0]))
+            # 取消流程：待回答问题卡片 / 停止按钮 → 取消并结束当前回合
+            panel2 = ChatPanel(ctrl)
+            starts2: list[int] = []
+            panel2._start_round = lambda *a, **k: starts2.append(1)
+            panel2._set_busy(True)
+            panel2._history.append({
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "call_ask2", "type": "function", "function": {"name": "ask_user", "arguments": "{}"}}],
+            })
+            panel2._tool_calls_batch = [{"id": "call_ask2", "name": "ask_user", "arguments": json.dumps({
+                "questions": [{"question": "选择处理方式", "options": ["继续生成模型", "停止"]}],
+            }, ensure_ascii=False)}]
+            panel2._run_tool_at(0)
+            self.assertIsNotNone(panel2._pending_question)
+            panel2._stop_generation()
+            self.assertIsNone(panel2._pending_question)
+            self.assertFalse(panel2._busy)
+            self.assertEqual(starts2, [])
+            ev_cancel = [ev for ev in panel2._events if ev.get("type") == "question"][-1]
+            self.assertEqual(ev_cancel["status"], "cancelled")
+            replay_cancel = panel2._widget_from_event(ev_cancel)
+            self.assertIsInstance(replay_cancel, QuestionBlock)
+            self.assertEqual(replay_cancel._status, "cancelled")
+            # 历史会话中未回答的问题不会变成可交互（避免无上下文时继续流程）
+            ev_pending = dict(ev_cancel, status="pending", answers=None)
+            replay_pending = panel2._widget_from_event(ev_pending)
+            self.assertIsInstance(replay_pending, QuestionBlock)
+            self.assertFalse(replay_pending._interactive)
+            self.assertEqual(replay_pending._status, "expired")
 
 
 if __name__ == "__main__":

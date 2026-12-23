@@ -1434,6 +1434,7 @@ class MainWindow(QMainWindow):
             "高度自适应，两锚定原子均须成键；自动进行吸附约束与空间拓扑校验、chemistry_score/priority 优先级排序、WL 拓扑哈希+局部几何描述符快速筛选 + 基底对称性空间匹配精确去重、分组交错多样性选取；保存 POSCAR + .meta.json + summary.json/md 并打开首个候选）、"
             "deduplicate_adsorption_configurations（候选库近似重复归并，同距离分布但取向不同不误合并）、list_adsorption_candidates（只读浏览/筛选候选库，仅列模型，不启动计算）；"
             "重新打开候选文件会自动恢复侧车吸附物元数据；\n"
+            "交互式提问组件：ask_user 在会话中弹出单选/多选/自定义输入问题卡片，关键参数不确定时先确认；提交后自动继续后续执行（可用「停止」取消）。\n"
             "模型审查工具：audit_model（全面审查，可用 doc 指定文档）、inspect_slab（a/b、厚度、真空、底部间距、分层、吸附约束）、"
             "analyze_bonds（成键/键长/配位数/孤立原子/重叠）、analyze_structure_topology（空间拓扑：键长/键角/配位/连通分量/环秩/孤立原子/重叠与 WL 图哈希；"
             "吸附物内部成键模板图同构、键长/键角、表面接触过短、穿入顶层校验；多吸附物自动分组联合校验与吸附物间碰撞检查）、analyze_symmetry（spglib 空间群/点群）、measure_geometry（距离/键角/二面角）、"
@@ -1466,7 +1467,7 @@ class MainWindow(QMainWindow):
         AlertSheet.inform(
             self, f"关于 {__app_name__}",
             f"{__app_name__} v{__version__}\n面向计算化学表面催化的本地建模助手（PySide6 原生无边框圆角窗口 + 内嵌 3Dmol，无 Web 服务器）。\n"
-            "专注结构建模、模型审查、吸附构型构建智能体（不等效位点识别/单多位点遍历/空间拓扑校验/近似重复去重）、计算路径构建、COD 在线/本地补充结构检索、格式互转、CHGNet 弛豫/体相优化/单点能、非晶 AIMD 构建与 RDF 非晶状态评估；"
+            "专注结构建模、模型审查、吸附构型构建智能体（不等效位点识别/单多位点遍历/空间拓扑校验/近似重复去重）、交互式提问确认组件（ask_user 单选/多选/填写后继续执行）、计算路径构建、COD 在线/本地补充结构检索、格式互转、CHGNet 按需弛豫/体相优化/单点能、非晶 AIMD 构建与 RDF 非晶状态评估；"
             "不包含频率/NEB 能垒后处理、能量台阶图、结构出图或报告生成功能。",
             detail=("核心算法参考：Sci-Circle 构建菜单（cleave-surface 切面、水盒子、晶格参数、异质结堆叠、NEB IDPP）、"
                     "Binary-heterojunction（UP/DN 晶格矢量匹配）、sc 系列工具（fixatom / split-POSCAR / idpp_win / MK-MOLE 等）、"
