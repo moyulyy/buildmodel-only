@@ -37,7 +37,8 @@ AGENT_SPECS: dict[str, dict[str, Any]] = {
             "三个 CHGNet 工具（relax 默认 fmax=0.05 / bulk / single_point）串行后台执行；非晶构建采用五段首尾连接熔融-淬火 AIMD 协议并严格校验参数；"
             "吸附构型构建智能体先识别对称性不等效位点（top/bridge/hollow fcc/hcp/hollow4 与局部配位环境），再遍历单位点（含绕表面法向方位角采样）/多位点（双齿）模式生成多样化吸附构型，"
             "用空间拓扑计算校验键长/键角/模板图同构/重叠/穿入基底并给出 chemistry_score 与 recommended/extended 优先级，先基于拓扑+局部几何描述符筛选、再用基底对称性允许的空间匹配精确去重；"
-            "多吸附物文档按元数据分组联合校验并检查吸附物间碰撞；"
+            "多吸附物文档按元数据分组联合校验并检查吸附物间碰撞；可用 list_adsorption_candidates 浏览候选库、open_structure 自动恢复侧车吸附物元数据；"
+            "CHGNet 计算严格按需授权：用户未明确要求使用 CHGNet 时只生成/检查/保存模型，绝不自动启动 CHGNet 弛豫/单点能/非晶 AIMD；"
             "强调吸附体系硬性约束（a/b ≥ 10 Å、真空 ≥ 15 Å、镜像距离 > 5 Å）、建完模型必须审查并修复 ❌ 问题；计划模式只读并用 present_workflow 输出泳道流程图。"
         ),
     },
@@ -71,8 +72,8 @@ AGENT_SPECS: dict[str, dict[str, Any]] = {
         "temperature": 0.2,
         "max_tokens": 8192,
         "max_tool_rounds": 30,
-        "tools": "find_inequivalent_adsorption_sites / enumerate_adsorption_configurations / analyze_structure_topology / deduplicate_adsorption_configurations / find_adsorption_sites / add_adsorbate / audit_model / inspect_slab / analyze_bonds / compare_structures / open_structure",
-        "prompt_note": "先确认基底 slab 满足吸附体系约束（a/b≥10 Å、真空≥15 Å）；用 find_inequivalent_adsorption_sites 查看基于 spglib 对称性/局部配位环境的不等效位点类（含 top/bridge/hollow fcc/hcp/hollow4、倍数、配位顶层原子与近邻环境）；用 enumerate_adsorption_configurations 遍历单位点（各非等价重原子锚定环境 × 不等效位点 × 绕表面法向方位角采样 azimuth_angles，默认非线形多原子分子 0/90/180/270°）与多位点/双齿（重原子锚定对 × 对称不等效位点对、双向对应、roll 取向角），工具自动校验吸附约束与空间拓扑（内部成键与孤立分子模板图同构、键长/键角、重叠/过短键、吸附接触、不穿入基底），按 chemistry_score 标注 recommended/extended 优先级并在组内优先排序；去重先基于 WL 拓扑哈希+局部几何描述符快速筛选，再用基底对称性允许的元素匹配空间距离精确确认；按位点/模式/锚定原子/位点对分组轮询保证多样性，默认输出 POSCAR 与 sidecar/summary 并打开首个候选；需要更细检查时用 analyze_structure_topology（可指定候选文件、吸附物原子序号，或自动按文档元数据对多吸附物分组联合校验并检查吸附物间碰撞），对已有候选目录可用 deduplicate_adsorption_configurations 归并近似重复；最终用 audit_model/inspect_slab 复核并汇报不等效位点类、单/多位点模式覆盖、优先级分布、校验与去重统计、输出目录与候选清单。",
+        "tools": "find_inequivalent_adsorption_sites / enumerate_adsorption_configurations / analyze_structure_topology / deduplicate_adsorption_configurations / list_adsorption_candidates / find_adsorption_sites / add_adsorbate / audit_model / inspect_slab / analyze_bonds / compare_structures / open_structure",
+        "prompt_note": "先确认基底 slab 满足吸附体系约束（a/b≥10 Å、真空≥15 Å）；用 find_inequivalent_adsorption_sites 查看基于 spglib 对称性/局部配位环境的不等效位点类（含 top/bridge/hollow fcc/hcp/hollow4、倍数、配位顶层原子与近邻环境）；用 enumerate_adsorption_configurations 遍历单位点（各非等价重原子锚定环境 × 不等效位点 × 绕表面法向方位角采样 azimuth_angles，默认非线形多原子分子 0/90/180/270°）与多位点/双齿（重原子锚定对 × 对称不等效位点对、双向对应、roll 取向角），工具自动校验吸附约束与空间拓扑（内部成键与孤立分子模板图同构、键长/键角、重叠/过短键、吸附接触、不穿入基底），按 chemistry_score 标注 recommended/extended 优先级并在组内优先排序；去重先基于 WL 拓扑哈希+局部几何描述符快速筛选，再用基底对称性允许的元素匹配空间距离精确确认；按位点/模式/锚定原子/位点对分组轮询保证多样性，默认输出 POSCAR 与 sidecar/summary 并打开首个候选；可用 list_adsorption_candidates 浏览/筛选已保存候选库（只读，仅列模型），open_structure 重新打开候选文件会自动恢复侧车吸附物元数据；需要更细检查时用 analyze_structure_topology（可指定候选文件、吸附物原子序号、阈值因子，或自动按文档元数据对多吸附物分组联合校验并检查吸附物间碰撞），对已有候选目录可用 deduplicate_adsorption_configurations 归并近似重复；**只生成模型与静态检查/审查，未得到用户明确要求使用 CHGNet 时不得自动启动任何 CHGNet 计算/弛豫/单点能预筛**；最终用 audit_model/inspect_slab 复核并汇报不等效位点类、单/多位点模式覆盖、优先级分布、校验与去重统计、输出目录与候选清单。",
     },
     "hetero": {
         "name": "异质结与过渡态智能体",

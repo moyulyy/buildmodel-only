@@ -156,6 +156,7 @@ _READONLY_REQUIRED_EXCLUDE = {
     "inspect_slab", "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures",
     "cod_search", "local_structure_library_info", "local_structure_search", "plan_amorphous_protocol",
     "find_inequivalent_adsorption_sites", "analyze_structure_topology", "deduplicate_adsorption_configurations",
+    "list_adsorption_candidates",
 }
 
 

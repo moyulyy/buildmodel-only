@@ -19,6 +19,33 @@ from .tools import _bool, _float, _int, _s, fail, ok, tool
 from ..core import amorphous, chgnet_jobs
 
 ASYNC_CHGNET_TOOLS = frozenset({"chgnet_relax", "chgnet_bulk", "chgnet_single_point", "build_amorphous_structure"})
+CHGNET_LAUNCH_TOOLS = frozenset({"chgnet_relax", "chgnet_bulk", "chgnet_single_point", "build_amorphous_structure"})
+
+# 只有用户明确要求 CHGNet 计算/结构弛豫/单点能/非晶 AIMD 时才允许真正提交计算；
+# 枚举/生成/审查模型等建模任务绝不自动触发 CHGNet（dry_run 仅规划不提交）。
+CHGNET_INTENT_RE = re.compile(
+    r"chgnet|弛豫|结构优化|优化结构|relax|单点|single[\s_-]?point|变胞|体相优化|bulk\s*优化|"
+    r"非晶|amorphous|\baimd\b|熔融|淬火|吸附能|结合能|"
+    r"计算.{0,8}(?:能量|力|应力)|(?:能量|力|应力).{0,4}计算",
+    re.IGNORECASE,
+)
+
+
+def text_requests_chgnet(text: str) -> bool:
+    """根据用户消息文本判断是否明确要求 CHGNet 系列计算。"""
+    return bool(CHGNET_INTENT_RE.search(str(text or "")))
+
+
+def _chgnet_launch_guard(controller) -> dict[str, Any] | None:
+    """未检测到用户明确 CHGNet 计算请求时阻止启动（返回 fail dict）；明确请求时返回 None。"""
+    if bool(getattr(controller, "chgnet_explicit_request", False)):
+        return None
+    return fail(
+        "已阻止启动 CHGNet 计算：本次任务未明确要求使用 CHGNet（如明确提到 CHGNet、结构弛豫/relax、"
+        "单点能/受力/应力、体相变胞优化或非晶 AIMD）。当前仅生成/检查模型，不会自动启动任何 CHGNet 计算；"
+        "如确需计算，请明确说明“使用 CHGNet 弛豫/单点能/非晶 AIMD …”（dry_run 规划不启动计算，仍可使用）。"
+    )
+
 
 _STATUS_CN = {"queued": "排队中", "running": "运行中", "done": "已完成", "failed": "失败", "cancelled": "已取消"}
 
@@ -210,7 +237,8 @@ def poll_async_job(job_id: str) -> dict[str, Any] | None:
     "默认力收敛阈值 fmax=0.05 eV/Å，默认 max_steps=300。使用项目内置 CHGNet 运行器（不引用外部脚本）；"
     "输入结构必须位于当前工作区内（未保存的当前文档请先 save_structure）；输出全部写入输入结构所在目录："
     "CONTCAR_relax / OSZICAR / XDATCAR / OUTCAR / relax.pkl / chgnet_relax.log / chgnet_result.json。"
-    "任务进入 CHGNet 串行后台队列，对话中自动等待完成并返回结果。",
+    "任务进入 CHGNet 串行后台队列，对话中自动等待完成并返回结果。"
+    "注意：只有用户明确要求使用 CHGNet 计算（如明确提到 CHGNet/弛豫）时才允许调用；仅生成/枚举/审查模型时不得调用。",
     {
         "type": "object",
         "properties": {
@@ -225,6 +253,9 @@ def poll_async_job(job_id: str) -> dict[str, Any] | None:
 )
 def t_chgnet_relax(controller, args):
     try:
+        guard = _chgnet_launch_guard(controller)
+        if guard is not None:
+            return guard
         input_file = _ws_structure(controller, _s(args, "input", ""))
         fmax = float(_float(args, "fmax", 0.05))
         max_steps = int(_int(args, "max_steps", 300))
@@ -241,7 +272,8 @@ def t_chgnet_relax(controller, args):
     "CHGNet 体相变胞优化（bulk：同时优化晶胞与原子位置；忽略 Selective dynamics 固定标记，适合体相晶体）。"
     "默认力收敛阈值 fmax=0.05 eV/Å，默认 max_steps=300。使用项目内置 CHGNet 运行器；"
     "输入结构必须位于当前工作区内；输出写入输入结构所在目录：CONTCAR / OSZICAR / XDATCAR / OUTCAR / relax.pkl / chgnet_bulk.log。"
-    "任务严格串行后台执行，对话中自动等待完成。",
+    "任务严格串行后台执行，对话中自动等待完成。"
+    "注意：只有用户明确要求使用 CHGNet 计算（如明确提到 CHGNet/体相优化）时才允许调用。",
     {
         "type": "object",
         "properties": {
@@ -256,6 +288,9 @@ def t_chgnet_relax(controller, args):
 )
 def t_chgnet_bulk(controller, args):
     try:
+        guard = _chgnet_launch_guard(controller)
+        if guard is not None:
+            return guard
         input_file = _ws_structure(controller, _s(args, "input", ""))
         fmax = float(_float(args, "fmax", 0.05))
         max_steps = int(_int(args, "max_steps", 300))
@@ -271,7 +306,8 @@ def t_chgnet_bulk(controller, args):
     "chgnet_single_point",
     "CHGNet 单点能计算（固定结构，不移动任何原子）：返回总能量、原子受力（最大力/RMS 力）与应力。"
     "使用项目内置 CHGNet 运行器；输入结构必须位于当前工作区内；输出写入输入结构所在目录："
-    "CONTCAR_sp / OSZICAR / OUTCAR / chgnet_single_point.log。任务严格串行后台执行，对话中自动等待完成。",
+    "CONTCAR_sp / OSZICAR / OUTCAR / chgnet_single_point.log。任务严格串行后台执行，对话中自动等待完成。"
+    "注意：只有用户明确要求使用 CHGNet 计算（如明确提到 CHGNet/单点能/能量/受力）时才允许调用。",
     {
         "type": "object",
         "properties": {
@@ -284,6 +320,9 @@ def t_chgnet_bulk(controller, args):
 )
 def t_chgnet_single_point(controller, args):
     try:
+        guard = _chgnet_launch_guard(controller)
+        if guard is not None:
+            return guard
         input_file = _ws_structure(controller, _s(args, "input", ""))
         device = str(_s(args, "device", "auto") or "auto")
         job = chgnet_jobs.start_single_point(controller.workspace_dir, input_file, output=_s(args, "output"), device=device)
@@ -395,7 +434,8 @@ def t_plan_amorphous_protocol(controller, args):
     "输入可指定工作区内结构文件 input；省略 input 时自动保存当前活动文档到工作区 amorphous_run/<名称>_<时间>/POSCAR。"
     "输出全部写入输入结构所在目录：CONTCAR_amorphous / OSZICAR / XDATCAR / OUTCAR / log.dat / md_out.traj / md_out.log / protocol.json。"
     "dry_run=true 时只检查输入与协议并返回规划表，不提交计算；任务进入 CHGNet 串行后台队列，界面保持可操作并自动等待完成。"
-    "注意：AIMD 计算量较大，建议先确认体系原子数、时长与总步数（可用 preset=quick 测试后再跑完整协议）。",
+    "注意：AIMD 计算量较大，建议先确认体系原子数、时长与总步数（可用 preset=quick 测试后再跑完整协议）。"
+    "只有用户明确要求非晶 AIMD/CHGNet 计算时才允许非 dry_run 提交；dry_run 规划不启动计算。",
     {
         "type": "object",
         "properties": {
@@ -408,6 +448,11 @@ def t_plan_amorphous_protocol(controller, args):
     },
 )
 def t_build_amorphous_structure(controller, args):
+    dry_run = _bool(args, "dry_run", False)
+    if not dry_run:
+        guard = _chgnet_launch_guard(controller)
+        if guard is not None:
+            return guard
     try:
         protocol = _protocol_from_args(args)
         validation = amorphous.validate_protocol(protocol)
@@ -434,7 +479,6 @@ def t_build_amorphous_structure(controller, args):
             out_dir.mkdir(parents=True, exist_ok=True)
             input_file = out_dir / "POSCAR"
             format_convert.write_structure_any(atoms, input_file, fmt="poscar", comment=f"Amorphous input ({safe_title})")
-        dry_run = _bool(args, "dry_run", False)
         if dry_run:
             md = amorphous.format_protocol_markdown(protocol, validation)
             rel_in = _rel(input_file, _workspace(controller))

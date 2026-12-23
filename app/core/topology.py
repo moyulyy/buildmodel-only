@@ -490,10 +490,15 @@ def validate_adsorbate_topology(
     atoms_text: str | None = None,
     substrate_indices: Sequence[int] | None = None,
     topo: dict[str, Any] | None = None,
+    surface_min_factor: float = SURFACE_CONTACT_MIN_FACTOR,
+    internal_min_factor: float = WARN_OVERLAP_FACTOR,
+    penetration_tolerance: float = 0.30,
 ) -> dict[str, Any]:
     """校验吸附结构空间拓扑合理性（内部成键/键长/键角、重叠、吸附接触、穿入基底等）。
 
     topo 可传入已计算的 `compute_topology(atoms)` 结果以避免重复计算。
+    surface_min_factor / internal_min_factor / penetration_tolerance 可按体系调参
+    （默认 0.85 / 0.75 / 0.30 Å）。
     """
     n = len(atoms)
     ads_idx = sorted({int(i) for i in adsorbate_indices if 0 <= int(i) < n})
@@ -501,6 +506,9 @@ def validate_adsorbate_topology(
     warnings: list[str] = []
     if not ads_idx:
         return {"ok": False, "errors": ["未指定吸附物原子序号"], "warnings": [], "metrics": {}, "topology": {}}
+    surface_min_factor = max(0.3, min(1.2, float(surface_min_factor)))
+    internal_min_factor = max(0.3, min(1.2, float(internal_min_factor)))
+    penetration_tolerance = max(0.0, min(3.0, float(penetration_tolerance)))
     ads_set = set(ads_idx)
     sub_idx = sorted([i for i in range(n) if i not in ads_set]) if substrate_indices is None else sorted({int(i) for i in substrate_indices if 0 <= int(i) < n and int(i) not in ads_set})
     sub_set = set(sub_idx)
@@ -607,12 +615,13 @@ def validate_adsorbate_topology(
     # 3) 内部键长（与模板/合理范围）与内部键角（压缩键 < 0.75×共价半径和视为不合理）
     internal_lengths = [float(b["distance"]) for b in internal_bonds]
     if internal_lengths:
-        too_short = [b for b in internal_bonds if b["distance"] < WARN_OVERLAP_FACTOR * (_radii(symbols[b["i"]]) + _radii(symbols[b["j"]]))]
+        too_short = [b for b in internal_bonds if b["distance"] < internal_min_factor * (_radii(symbols[b["i"]]) + _radii(symbols[b["j"]]))]
         if too_short:
             for b in too_short[:5]:
                 errors.append(
                     f"吸附物内部键长异常偏短：#{b['i'] + 1}({symbols[b['i']]})–#{b['j'] + 1}({symbols[b['j']]}) = "
-                    f"{b['distance']:.3f} Å（{b['pair']}，共价半径和 {_radii(symbols[b['i']]) + _radii(symbols[b['j']]):.3f} Å）"
+                    f"{b['distance']:.3f} Å（{b['pair']}，共价半径和 {_radii(symbols[b['i']]) + _radii(symbols[b['j']]):.3f} Å，"
+                    f"< {internal_min_factor:g}×半径和）"
                 )
     angles_abnormal = []
     abnormal_source = topo.get("_angles_abnormal_all")
@@ -651,7 +660,7 @@ def validate_adsorbate_topology(
     # 仍未覆盖的过近接触也作为错误（吸附模型中 <0.75×共价半径和属于明显过近）
     reported_pairs = {(int(ov["i"]), int(ov["j"])) for ov in ads_overlaps}
     reported_pairs |= {(min(b["i"], b["j"]) + 1, max(b["i"], b["j"]) + 1) for b in internal_bonds
-                       if b["distance"] < WARN_OVERLAP_FACTOR * (_radii(symbols[b["i"]]) + _radii(symbols[b["j"]]))}
+                       if b["distance"] < internal_min_factor * (_radii(symbols[b["i"]]) + _radii(symbols[b["j"]]))}
     # 5) 吸附物–表面接触
     contact_bonds = []
     compressed_surface_pairs: set[tuple[int, int]] = set()
@@ -660,13 +669,13 @@ def validate_adsorbate_topology(
         thr = bond_threshold(symbols[ai], symbols[si])
         rsum = _radii(symbols[ai]) + _radii(symbols[si])
         contact_bonds.append({"ads_index": ai + 1, "surface_index": si + 1, "pair": b["pair"], "distance": round(float(b["distance"]), 4),
-                              "threshold": round(thr, 4), "min_reasonable": round(SURFACE_CONTACT_MIN_FACTOR * rsum, 4),
+                              "threshold": round(thr, 4), "min_reasonable": round(surface_min_factor * rsum, 4),
                               "overlap_ratio": round(float(b["distance"]) / max(rsum, 1e-9), 3)})
-        if b["distance"] < SURFACE_CONTACT_MIN_FACTOR * rsum:
+        if b["distance"] < surface_min_factor * rsum:
             compressed_surface_pairs.add((min(b["i"], b["j"]) + 1, max(b["i"], b["j"]) + 1))
             errors.append(
                 f"吸附物–表面键长异常偏短：#{ai + 1}({symbols[ai]})–#{si + 1}({symbols[si]}) = {b['distance']:.3f} Å"
-                f"（{b['pair']}，共价半径和 {rsum:.3f} Å，< {SURFACE_CONTACT_MIN_FACTOR:g}×半径和）"
+                f"（{b['pair']}，共价半径和 {rsum:.3f} Å，< {surface_min_factor:g}×半径和）"
             )
     reported_pairs |= compressed_surface_pairs
     for cc in ads_close[:6]:
@@ -705,9 +714,10 @@ def validate_adsorbate_topology(
             ads_heights = np.asarray(atoms.positions[ads_idx], dtype=float) @ n_hat - s_top
             lowest_height = float(ads_heights.min())
             highest_height = float(ads_heights.max())
-            if lowest_height < -0.30:
+            if lowest_height < -penetration_tolerance:
                 errors.append(
-                    f"吸附物最低原子位于表面顶层平面以下 {abs(lowest_height):.2f} Å（穿入基底/表面层，构型不合理）"
+                    f"吸附物最低原子位于表面顶层平面以下 {abs(lowest_height):.2f} Å"
+                    f"（超过穿入允差 {penetration_tolerance:.2f} Å，穿入基底/表面层，构型不合理）"
                 )
             elif lowest_height < 0.0:
                 warnings.append(f"吸附物最低原子略低于表面顶层平面（{lowest_height:.2f} Å），请确认未穿入表面")
@@ -731,6 +741,11 @@ def validate_adsorbate_topology(
         "overlaps_count": len(ads_overlaps),
         "close_contacts_count": len(ads_close),
         "template": template_info,
+        "thresholds": {
+            "surface_min_factor": surface_min_factor,
+            "internal_min_factor": internal_min_factor,
+            "penetration_tolerance": penetration_tolerance,
+        },
     }
     return {
         "ok": not errors, "errors": errors, "warnings": warnings,
@@ -904,6 +919,9 @@ def validate_adsorbate_groups_topology(
     fallback_species: str | None = None,
     fallback_atoms_text: str | None = None,
     topo: dict[str, Any] | None = None,
+    surface_min_factor: float = SURFACE_CONTACT_MIN_FACTOR,
+    internal_min_factor: float = WARN_OVERLAP_FACTOR,
+    penetration_tolerance: float = 0.30,
 ) -> dict[str, Any]:
     """校验多个吸附物基团：各组分别做空间拓扑校验 + 检查吸附物之间的过近/成键冲突。"""
     n = len(atoms)
@@ -934,6 +952,8 @@ def validate_adsorbate_groups_topology(
             txt = fallback_atoms_text
         res = validate_adsorbate_topology(
             atoms, idxs, species=sp, atoms_text=txt, substrate_indices=substrate_indices, topo=topo,
+            surface_min_factor=surface_min_factor, internal_min_factor=internal_min_factor,
+            penetration_tolerance=penetration_tolerance,
         )
         group_results.append(res)
         label = f"吸附物#{gi + 1}(#{idxs[0] + 1}–#{idxs[-1] + 1})"

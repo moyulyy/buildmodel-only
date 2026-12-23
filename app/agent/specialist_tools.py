@@ -23,8 +23,9 @@ READ_ONLY_TOOLS: set[str] = {
     "present_workflow", "mp_library_info", "mp_search", "get_directory_tree", "check_path_exists",
     # 新增只读能力：COD 在线检索、本地补充结构库检索/概况、非晶协议规划与校验
     "cod_search", "local_structure_library_info", "local_structure_search", "plan_amorphous_protocol",
-    # 吸附构型构建智能体只读分析工具：不等效位点识别、空间拓扑校验、近似重复构型归并
+    # 吸附构型构建智能体只读分析工具：不等效位点识别、空间拓扑校验、近似重复构型归并、候选库浏览
     "find_inequivalent_adsorption_sites", "analyze_structure_topology", "deduplicate_adsorption_configurations",
+    "list_adsorption_candidates",
 }
 # 计划模式：只读工具 + 流程图/方案展示工具；禁止一切修改结构、写文件的操作
 PLAN_MODE_ALLOWED_TOOLS: set[str] = set(READ_ONLY_TOOLS) | {"present_workflow"}

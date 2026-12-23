@@ -15,7 +15,7 @@ import numpy as np
 
 from .modeling_tools import _doc_meta, _resolve_doc
 from .tools import _bool, _float, _indices, _int, _s, fail, ok, tool
-from ..core import adsorption_builder, format_convert, topology
+from ..core import adsorption_builder, candidate_meta, format_convert, topology
 from ..core.io import full_formula
 
 
@@ -127,21 +127,7 @@ def _load_json(path: Path) -> dict[str, Any]:
 
 def _load_sidecar_meta(path: Path) -> dict[str, Any]:
     """读取候选结构旁的 `.meta.json` 侧车元数据；缺失时尝试父目录 summary.json。"""
-    for candidate in (path.with_name(path.name + ".meta.json"), path.with_suffix(".meta.json")):
-        if candidate.is_file():
-            data = _load_json(candidate)
-            if data:
-                return data
-    summary_path = path.parent / "summary.json"
-    if summary_path.is_file():
-        summary = _load_json(summary_path)
-        for item in summary.get("candidates") or []:
-            if not isinstance(item, dict):
-                continue
-            names = {str(item.get("file_name") or ""), Path(str(item.get("file") or "")).name}
-            if path.name in names:
-                return item
-    return {}
+    return candidate_meta.load_candidate_meta(path)
 
 
 def _sidecar_ads_indices(meta: dict[str, Any], natoms: int) -> list[int] | None:
@@ -331,6 +317,9 @@ def t_find_inequivalent_adsorption_sites(controller, args):
             "species": {"type": "string", "description": "可选：吸附物模板名称/化学式（如 CO、COOH、CH3OH），用于与孤立分子模板比对内部成键拓扑"},
             "atoms_text": {"type": "string", "description": "可选：自定义吸附物模板坐标（每行 '元素 x y z'），与 species 二选一"},
             "bond_factor": {"type": "number", "description": "判键阈值系数（× 共价半径和），默认 1.25"},
+            "surface_min_factor": {"type": "number", "description": "吸附物–表面接触合理下限系数（× 共价半径和，0.3–1.2），默认 0.85；强金属–氧/多重键体系可适当调低"},
+            "internal_min_factor": {"type": "number", "description": "吸附物内部键长合理下限系数（× 共价半径和，0.3–1.2），默认 0.75"},
+            "penetration_tolerance": {"type": "number", "description": "允许吸附物最低原子低于表面顶层平面的最大深度（Å，0–3），默认 0.30"},
         },
     },
 )
@@ -353,6 +342,9 @@ def t_analyze_structure_topology(controller, args):
         if len(atoms) == 0:
             raise ValueError("结构为空")
         bond_factor = max(0.9, min(1.7, float(_float(args, "bond_factor", topology.BOND_FACTOR) or topology.BOND_FACTOR)))
+        surface_min_factor = max(0.3, min(1.2, float(_float(args, "surface_min_factor", topology.SURFACE_CONTACT_MIN_FACTOR) or topology.SURFACE_CONTACT_MIN_FACTOR)))
+        internal_min_factor = max(0.3, min(1.2, float(_float(args, "internal_min_factor", topology.WARN_OVERLAP_FACTOR) or topology.WARN_OVERLAP_FACTOR)))
+        penetration_tolerance = max(0.0, min(3.0, float(_float(args, "penetration_tolerance", 0.30) if _float(args, "penetration_tolerance", 0.30) is not None else 0.30)))
         user_species = _s(args, "species", "") or None
         atoms_text = _s(args, "atoms_text", "") or None
         ads_groups: list[dict[str, Any]] = []
@@ -390,6 +382,8 @@ def t_analyze_structure_topology(controller, args):
         if len(ads_groups) == 1 and ads_idx:
             ads_result = topology.validate_adsorbate_topology(
                 atoms, ads_idx, species=species, atoms_text=atoms_text, topo=topo,
+                surface_min_factor=surface_min_factor, internal_min_factor=internal_min_factor,
+                penetration_tolerance=penetration_tolerance,
             )
             descriptor = topology.adsorption_descriptor(atoms, ads_idx, topo=topo)
             valid_ok = bool(ads_result.get("ok"))
@@ -399,6 +393,8 @@ def t_analyze_structure_topology(controller, args):
             multi_result = topology.validate_adsorbate_groups_topology(
                 atoms, [g["indices"] for g in ads_groups], species_list=species_list,
                 fallback_atoms_text=atoms_text, topo=topo,
+                surface_min_factor=surface_min_factor, internal_min_factor=internal_min_factor,
+                penetration_tolerance=penetration_tolerance,
             )
             descriptor = topology.adsorption_descriptor(atoms, ads_idx, topo=topo)
             valid_ok = bool(multi_result.get("ok"))
@@ -415,7 +411,8 @@ def t_analyze_structure_topology(controller, args):
     symbols = list(atoms.get_chemical_symbols())
     lines: list[str] = [
         "## 空间结构拓扑分析",
-        f"- 来源：{source_desc}；化学式 {full_formula(symbols)}，{len(atoms)} 原子；判键系数 {bond_factor:g}",
+        f"- 来源：{source_desc}；化学式 {full_formula(symbols)}，{len(atoms)} 原子；判键系数 {bond_factor:g}；"
+        f"校验阈值：表面接触 ≥{surface_min_factor:g}×半径和、内部键 ≥{internal_min_factor:g}×半径和、穿入允差 {penetration_tolerance:g} Å",
         "",
         "### 成键拓扑与空间几何",
     ]
@@ -501,7 +498,11 @@ def t_analyze_structure_topology(controller, args):
 
     data: dict[str, Any] = {
         "ok": valid_ok, "source": source_desc, "formula": full_formula(symbols), "natoms": len(atoms),
-        "bond_factor": bond_factor, "topology": compact, "errors": errors, "warnings": warnings,
+        "bond_factor": bond_factor, "thresholds": {
+            "surface_min_factor": surface_min_factor, "internal_min_factor": internal_min_factor,
+            "penetration_tolerance": penetration_tolerance,
+        },
+        "topology": compact, "errors": errors, "warnings": warnings,
         "adsorbate_indices": [i + 1 for i in ads_idx] if ads_idx else [],
     }
     if len(ads_groups) > 1:
@@ -770,6 +771,156 @@ def t_enumerate_adsorption_configurations(controller, args):
         "opened_docs": opened_titles, "save_errors": save_errors,
     }
     return ok(markdown, **data)
+
+
+# --------------------------------------------------------------------------- #
+# 3b. 候选库浏览/筛选（只读，不触发任何计算）
+# --------------------------------------------------------------------------- #
+@tool(
+    "list_adsorption_candidates",
+    "浏览并筛选已生成的吸附构型候选库（只读，仅列出模型，不启动 CHGNet 或任何计算）：读取 "
+    "enumerate_adsorption_configurations 输出目录的 summary.json，按模式（single/multi）、优先级（recommended/extended）、"
+    "位点标签、有效性筛选并返回候选表（ID、位点、锚定原子、高度、方位/roll、化学评分/优先级、接触数、文件路径）；"
+    "可随后用 open_structure 打开候选文件（自动恢复侧车吸附物元数据）。省略 input_dir 时自动选择工作区 adsorbates/ 下最近生成的候选库。",
+    {
+        "type": "object",
+        "properties": {
+            "input_dir": {"type": "string", "description": "可选：候选库目录（相对工作区，如 adsorbates/Cu64_CO_20261223_120000）；省略则自动选最近生成的 adsorbates/*/summary.json"},
+            "mode": {"type": "string", "description": "可选：按模式筛选 single / multi"},
+            "priority": {"type": "string", "description": "可选：按优先级筛选 recommended / extended"},
+            "site_label": {"type": "string", "description": "可选：按位点标签筛选（子串匹配，如 ontop / bridge / fcc / hcp / hollow4）"},
+            "only_valid": {"type": "boolean", "description": "为 true 时仅列出 constraints_ok 与 topology_ok 为真的候选，默认 false"},
+            "limit": {"type": "integer", "description": "最多列出条数，默认 60"},
+        },
+    },
+)
+def t_list_adsorption_candidates(controller, args):
+    try:
+        ws = _workspace(controller)
+        raw_dir = _s(args, "input_dir", "")
+        summary_path: Path | None = None
+        rel_dir = ""
+        if raw_dir not in (None, ""):
+            base = Path(str(raw_dir).strip().strip('"').strip("'")).expanduser()
+            if not base.is_absolute():
+                base = ws / base
+            base = base.resolve()
+            try:
+                base.relative_to(ws)
+            except ValueError as exc:
+                raise ValueError(f"候选库目录必须位于当前工作区内：{base}") from exc
+            summary_path = base / "summary.json" if base.is_dir() else base
+            if not summary_path.is_file():
+                raise FileNotFoundError(f"候选库 summary.json 不存在：{summary_path}")
+            rel_dir = _rel(base if base.is_dir() else base.parent, ws)
+        else:
+            roots = [ws / "adsorbates", ws]
+            found: list[Path] = []
+            for root in roots:
+                if root.is_dir():
+                    found.extend(p for p in root.glob("*/summary.json") if p.is_file())
+            if (ws / "summary.json").is_file():
+                found.append(ws / "summary.json")
+            if not found:
+                raise FileNotFoundError("工作区内没有找到候选库 summary.json（请先用 enumerate_adsorption_configurations 生成并保存候选）")
+            summary_path = max(found, key=lambda p: p.stat().st_mtime)
+            rel_dir = _rel(summary_path.parent, ws)
+        try:
+            raw = json.loads(summary_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise ValueError(f"读取候选库 summary.json 失败：{exc}") from exc
+        candidates = [c for c in (raw.get("candidates") or []) if isinstance(c, dict)]
+    except Exception as exc:  # noqa: BLE001
+        return fail(f"读取吸附构型候选库失败：{exc}")
+
+    mode_filter = str(_s(args, "mode", "") or "").strip().lower()
+    prio_filter = str(_s(args, "priority", "") or "").strip().lower()
+    label_filter = str(_s(args, "site_label", "") or "").strip().lower()
+    only_valid = _bool(args, "only_valid", False)
+    limit = max(1, min(500, int(_int(args, "limit", 60) or 60)))
+
+    def _match(c: dict[str, Any]) -> bool:
+        if mode_filter and str(c.get("mode") or "").lower() != mode_filter:
+            return False
+        if prio_filter and str(c.get("priority") or "").lower() != prio_filter:
+            return False
+        if label_filter and not any(label_filter in str(lbl).lower() for lbl in (c.get("site_labels") or [])):
+            return False
+        if only_valid and not (bool(c.get("constraints_ok", True)) and bool(c.get("topology_ok", True))):
+            return False
+        return True
+
+    filtered = [c for c in candidates if _match(c)]
+    shown = filtered[:limit]
+    ads = raw.get("adsorbate") or {}
+    sub = raw.get("substrate") or {}
+    counts_mode: dict[str, int] = {}
+    counts_prio: dict[str, int] = {}
+    for c in filtered:
+        m = str(c.get("mode") or "?")
+        p = str(c.get("priority") or "extended")
+        counts_mode[m] = counts_mode.get(m, 0) + 1
+        counts_prio[p] = counts_prio.get(p, 0) + 1
+    lines: list[str] = [
+        "## 吸附构型候选库（仅列出已生成模型，不启动计算）",
+        f"- 目录：`{rel_dir or '.'}`（summary: `{_rel(summary_path, ws)}`）",
+        f"- 体系：{ads.get('name') or ads.get('formula') or '—'}（{ads.get('formula') or '—'}）on {sub.get('formula') or '—'}；"
+        f"候选库共 **{len(candidates)}** 个候选（当前筛选 {len(filtered)} 个；显示 {len(shown)} 个）",
+        f"- 筛选统计：按模式 {counts_mode}；按优先级 {counts_prio}",
+    ]
+    if raw.get("total_generated") is not None or raw.get("duplicates_removed") is not None:
+        lines.append(
+            f"- 生成/校验/去重摘要：生成 {raw.get('total_generated')} → 有效 {raw.get('total_valid_before_dedupe')} → "
+            f"去重后 {raw.get('total_deduped')}（去除近似重复 {raw.get('duplicates_removed')}）"
+        )
+    if shown:
+        lines.append("")
+        lines.append("| # | 模式 | 位点 | 锚定原子 | 高度(Å) | 方位/roll(°) | 优先级/评分 | 接触 | 审计/拓扑 | 文件 |")
+        lines.append("| --- | --- | --- | --- | ---: | --- | --- | ---: | --- | --- |")
+        for c in shown:
+            cid = str(c.get("id") or "")
+            anchors = c.get("anchor_atoms") or []
+            anchor_els = c.get("anchor_elements") or []
+            anchor_text = " / ".join(f"#{a}({e})" for a, e in zip(anchors, anchor_els)) or "—"
+            labels_text = "+".join(str(x) for x in (c.get("site_labels") or [])) or "—"
+            az = c.get("azimuth_deg")
+            az_text = "—" if az is None else f"{float(az):g}"
+            roll_text = f"{float(c.get('roll_deg') or 0):g}"
+            prio_raw = str(c.get("priority") or "extended")
+            prio_text = ("推荐" if prio_raw == "recommended" else "扩展") + f" / {float(c.get('chemistry_score') or 0):g}"
+            ok_text = ("✓" if bool(c.get("constraints_ok", True)) else "✗") + "/" + ("✓" if bool(c.get("topology_ok", True)) else "✗")
+            height = c.get("height")
+            lines.append(
+                f"| {cid} | {c.get('mode') or ''} | {labels_text} | {anchor_text} | "
+                f"{('—' if height is None else f'{float(height):.2f}')} | {az_text}/{roll_text} | {prio_text} | "
+                f"{c.get('n_surface_bonds', '—')} | {ok_text} | `{c.get('relative_file') or c.get('file_name') or '—'}` |"
+            )
+        if len(filtered) > len(shown):
+            lines.append(f"\n…… 其余 {len(filtered) - len(shown)} 个候选可按条件或增大 limit 查看。")
+    else:
+        lines.append("\n- 当前筛选条件下没有候选。")
+    lines.append("")
+    lines.append(
+        "- 提示：可用 `open_structure(path=...)` 打开候选用 3D 查看（会自动读取同名 `.meta.json` 恢复吸附物元数据，"
+        "再用 `audit_model` / `analyze_structure_topology` 静态检查）；本工具与候选构建流程只生成/检查模型，"
+        "不会自动启动 CHGNet 计算。"
+    )
+    public = []
+    for c in shown:
+        public.append({
+            k: c.get(k) for k in (
+                "id", "mode", "site_labels", "site_class_ids", "anchor_atoms", "anchor_elements", "height",
+                "azimuth_deg", "roll_deg", "priority", "chemistry_score", "n_surface_bonds",
+                "min_adsorbate_surface_distance", "lowest_adsorbate_height_above_top",
+                "constraints_ok", "topology_ok", "relative_file", "file_name",
+            ) if c.get(k) is not None
+        })
+    return ok(
+        "\n".join(lines),
+        input_dir=rel_dir, summary_path=_rel(summary_path, ws), total_candidates=len(candidates),
+        filtered_count=len(filtered), shown=len(shown), counts_by_mode=counts_mode, counts_by_priority=counts_prio,
+        candidates=public,
+    )
 
 
 # --------------------------------------------------------------------------- #

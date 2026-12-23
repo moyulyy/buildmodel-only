@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from .. import __app_name__, __version__
 from ..agent import tools as agent_tools
-from ..core import adsorb, audit as model_audit, hetero, molecules, neb, ops, structure, surface, water
+from ..core import adsorb, audit as model_audit, candidate_meta, hetero, molecules, neb, ops, structure, surface, water
 from ..core.io import (
     atoms_to_cif, atoms_to_xyz, copy_atoms, fixed_mask, full_formula, read_structure,
     short_formula, write_structure,
@@ -1432,12 +1432,13 @@ class MainWindow(QMainWindow):
             "吸附构型构建智能体：find_inequivalent_adsorption_sites（spglib 对称性/局部配位环境不等效吸附位点类：ontop/bridge/fcc/hcp/hollow4，倍数/配位顶层原子/近邻环境）、"
             "enumerate_adsorption_configurations（遍历不等效位点 × 单位点（全部非等价重原子锚定环境 + 绕表面法向方位角采样 azimuth_angles）/多位点双齿（重原子锚定对 × 对称不等效位点对、双向分配、roll 取向），"
             "高度自适应，两锚定原子均须成键；自动进行吸附约束与空间拓扑校验、chemistry_score/priority 优先级排序、WL 拓扑哈希+局部几何描述符快速筛选 + 基底对称性空间匹配精确去重、分组交错多样性选取；保存 POSCAR + .meta.json + summary.json/md 并打开首个候选）、"
-            "deduplicate_adsorption_configurations（候选库近似重复归并，同距离分布但取向不同不误合并）；\n"
+            "deduplicate_adsorption_configurations（候选库近似重复归并，同距离分布但取向不同不误合并）、list_adsorption_candidates（只读浏览/筛选候选库，仅列模型，不启动计算）；"
+            "重新打开候选文件会自动恢复侧车吸附物元数据；\n"
             "模型审查工具：audit_model（全面审查，可用 doc 指定文档）、inspect_slab（a/b、厚度、真空、底部间距、分层、吸附约束）、"
             "analyze_bonds（成键/键长/配位数/孤立原子/重叠）、analyze_structure_topology（空间拓扑：键长/键角/配位/连通分量/环秩/孤立原子/重叠与 WL 图哈希；"
             "吸附物内部成键模板图同构、键长/键角、表面接触过短、穿入顶层校验；多吸附物自动分组联合校验与吸附物间碰撞检查）、analyze_symmetry（spglib 空间群/点群）、measure_geometry（距离/键角/二面角）、"
             "compare_structures（结构对比：晶格差异与位移 RMSD）；\n"
-            "CHGNet 计算器（项目内置运行器，不引用外部路径，严格串行后台队列）：chgnet_relax（固定晶胞弛豫，保留 Selective dynamics 固定原子，默认 fmax=0.05 eV/Å）、"
+            "CHGNet 计算器（项目内置运行器，不引用外部路径，严格串行后台队列；仅在用户明确要求使用 CHGNet 计算时才启动，否则只生成/检查/保存模型）：chgnet_relax（固定晶胞弛豫，保留 Selective dynamics 固定原子，默认 fmax=0.05 eV/Å）、"
             "chgnet_bulk（变胞体相优化，默认 fmax=0.05）、chgnet_single_point（固定结构单点能/受力/应力）；输出写入输入结构所在目录；\n"
             "非晶构建智能体：plan_amorphous_protocol（只读规划/严格校验五段首尾连接协议；温度、步长、每段步数/时长均可自由修改，不要求与示意图一致）与 build_amorphous_structure"
             "（Preparation → Melting → Melting plateau → Quenching → Equilibration 五段熔融-淬火 AIMD，段间温度/时间/位置/速度首尾连接，支持 dry_run）；"
@@ -1849,11 +1850,15 @@ class MainWindow(QMainWindow):
             atoms = ensure_cell(atoms, padding=5.0)
         fmt = meta.get("format", "FILE")
         atoms.info.setdefault("source_format", fmt)
-        doc = self.new_document(atoms, target.name, path=resolved, dirty=False, kind="structure", meta={"format": fmt})
+        side_data = candidate_meta.load_candidate_meta(target)
+        doc_meta = candidate_meta.candidate_doc_meta(side_data, fmt=fmt, natoms=len(atoms)) if side_data else {"format": fmt}
+        kind = "adsorption" if doc_meta.get("adsorbates") else "structure"
+        doc = self.new_document(atoms, target.name, path=resolved, dirty=False, kind=kind, meta=doc_meta)
         recent = [resolved] + [r for r in (self.settings.get("recent_files") or []) if r != resolved]
         self.settings["recent_files"] = recent[:12]
         save_settings(self.settings)
-        self._done(f"已打开 {target.name}（{fmt}，{len(atoms)} 原子）")
+        extra = f"，已恢复吸附物元数据（{doc_meta['adsorbates'][0].get('name')}）" if kind == "adsorption" else ""
+        self._done(f"已打开 {target.name}（{fmt}，{len(atoms)} 原子{extra}）")
         return doc
 
     def op_save(self, path: str | None = None, fmt: str | None = None) -> Path:

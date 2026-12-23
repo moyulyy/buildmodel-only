@@ -1229,6 +1229,8 @@ class ChatPanel(QWidget):
         self._turn_audited = False
         self._turn_plan_confirmed = False
         self._turn_execution_intent = False
+        prev_chgnet_intent = bool(getattr(self.controller, "chgnet_explicit_request", False))
+        self.controller.chgnet_explicit_request = chgnet_tools.text_requests_chgnet(text)
         self._auto_continue_count = 0
         self._empty_response_retry_count = 0
         self._pending_tool = None
@@ -1251,6 +1253,10 @@ class ChatPanel(QWidget):
                 self.set_mode("execute", announce=False)
                 self._turn_plan_confirmed = True
                 self._turn_execution_intent = True
+                # 确认执行沿用用户在制定计划时对 CHGNet 计算的明确请求（若当前确认语句本身也提到 CHGNet 则同样放行）
+                self.controller.chgnet_explicit_request = bool(
+                    chgnet_tools.text_requests_chgnet(text) or prev_chgnet_intent
+                )
                 note = "已确认计划：自动切换到执行模式，直接按最终确认的方案执行。"
                 self._add_widget(NoticeBlock(note, "success"), event={"type": "notice", "text": note, "kind": "success"})
                 self._notify_changed()
@@ -1463,6 +1469,7 @@ class ChatPanel(QWidget):
 
     def _run_offline(self, text: str, badge: str = "离线命令") -> None:
         started = time.perf_counter()
+        self.controller.chgnet_explicit_request = chgnet_tools.text_requests_chgnet(text)
         try:
             response = offline.interpret(self.controller, text)
         except Exception as exc:  # noqa: BLE001

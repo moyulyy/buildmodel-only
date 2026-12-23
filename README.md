@@ -1,12 +1,26 @@
 # 建模助手（Catalyst Builder Agent）
 
-> **当前版本：v2.4.0**（2026-12-23）｜专注表面催化结构建模、模型审查、吸附构型构建与数据/格式/CHGNet/非晶构建的本地 PySide6 + 3Dmol 桌面应用，无 Web 服务器，配置仅保存在本机 `config.ini`。
+> **当前版本：v2.5.0**（2026-12-23）｜专注表面催化结构建模、模型审查、吸附构型构建与数据/格式/非晶构建的本地 PySide6 + 3Dmol 桌面应用，无 Web 服务器，配置仅保存在本机 `config.ini`。**CHGNet 计算仅在用户明确要求时启动，否则只生成/检查/保存模型。**
 >
-> 仓库：<https://github.com/moyulyy/buildmodel-only> ｜ 发布：[v2.4.0](https://github.com/moyulyy/buildmodel-only/releases/tag/v2.4.0)
+> 仓库：<https://github.com/moyulyy/buildmodel-only> ｜ 发布：[v2.5.0](https://github.com/moyulyy/buildmodel-only/releases/tag/v2.5.0)
 
 建模助手是面向计算化学 / 表面催化建模的**本地桌面智能体**：Python + PySide6 原生窗口 + 内嵌 3Dmol 3D 视图（`QWebEngineView` + `QWebChannel` 进程内桥接，**不启动任何 Web 服务器**）。左侧「文件 / 会话」分段面板、中间 3D 结构视图、右侧「智能体」消息流对话；既可用中文自然语言驱动 LLM 智能体自动调用工具，也可用顶部菜单栏「构建 / 编辑」图形对话框逐步操作，还内置**离线命令模式**。
 
-**功能范围**：建模与审查（切晶面 / 超胞 / 晶格 / 吸附 / 原子编辑 / 异质结 / NEB 插点 / 水盒子 / 分子生成 / 模型审查 / 几何测量 / 成键分析 / 对称性 / 结构对比 / 计算路径）＋ **吸附构型构建智能体**（对称性不等效位点识别、吸附物单位点/多位点结合模式遍历、尽可能全面且多样化的吸附构型库、空间结构拓扑校验与近似重复构型归并）＋ **COD 在线 CIF 检索**（补充 MP 库找不到的 CIF）＋ **本地补充结构库**（`data/CoRE-COFs_1242-v7.0`、`data/Crystal_structures-master`）＋ **结构格式互转**（CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB）＋ **三个 CHGNet 计算器工具**（固定晶胞弛豫 `chgnet_relax`、变胞体相优化 `chgnet_bulk`、单点能 `chgnet_single_point`，默认弛豫力收敛 `fmax=0.05 eV/Å`，内置运行器不引用外部路径）＋ **非晶结构构建智能体**（五段首尾连接熔融-淬火 CHGNet AIMD 协议，温度/步长/步数等参数均可自由修改）＋ **RDF 径向分布函数工具**（支持立方/非立方任意周期晶胞 PBC，用于评估非晶状态）。不包含振动频率/ZPE-TS、NEB 能垒、能量台阶图、结构出图、写报告、知识库与语音输入。
+**功能范围**：建模与审查（切晶面 / 超胞 / 晶格 / 吸附 / 原子编辑 / 异质结 / NEB 插点 / 水盒子 / 分子生成 / 模型审查 / 几何测量 / 成键分析 / 对称性 / 结构对比 / 计算路径）＋ **吸附构型构建智能体**（对称性不等效位点识别、吸附物单位点/多位点结合模式遍历、尽可能全面且多样化的吸附构型库、空间结构拓扑校验与近似重复构型归并、候选库浏览与侧车元数据恢复；**只生成模型，不自动触发计算**）＋ **COD 在线 CIF 检索**（补充 MP 库找不到的 CIF）＋ **本地补充结构库**（`data/CoRE-COFs_1242-v7.0`、`data/Crystal_structures-master`）＋ **结构格式互转**（CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB）＋ **三个 CHGNet 计算器工具**（固定晶胞弛豫 `chgnet_relax`、变胞体相优化 `chgnet_bulk`、单点能 `chgnet_single_point`，默认弛豫力收敛 `fmax=0.05 eV/Å`，内置运行器不引用外部路径；**仅用户明确要求使用 CHGNet 时才启动，否则工具层阻止计算、只生成/检查/保存模型**）＋ **非晶结构构建智能体**（五段首尾连接熔融-淬火 CHGNet AIMD 协议，温度/步长/步数等参数均可自由修改；非 dry_run 同样仅明确要求时提交）＋ **RDF 径向分布函数工具**（支持立方/非立方任意周期晶胞 PBC，用于评估非晶状态）。不包含振动频率/ZPE-TS、NEB 能垒、能量台阶图、结构出图、写报告、知识库与语音输入。
+
+---
+
+## v2.5.0 主要更新
+
+- **CHGNet 严格显式授权（未明确要求则绝不启动计算，只生成模型）**：
+  - 工具层新增启动守卫：`chgnet_relax` / `chgnet_bulk` / `chgnet_single_point` 与 `build_amorphous_structure`（非 `dry_run`）只有在 `controller.chgnet_explicit_request` 为真时才允许提交；否则直接返回“已阻止启动 CHGNet 计算：本次任务未明确要求使用 CHGNet……当前仅生成/检查模型”，不会调用 `ChgnetJobManager` 或启动子进程。
+  - `ChatPanel` 根据当前用户消息识别明确计算意图（`CHGNet` / 弛豫 / relax / 结构优化 / 单点能 / 受力 / 应力 / 变胞 / 体相优化 / 非晶 / AIMD / 熔融 / 淬火 / 吸附能 / 结合能等）；普通建模/枚举/审查消息不赋权；计划模式确认执行时沿用制定计划时的明确计算意图；`plan_amorphous_protocol` 与 `build_amorphous_structure(dry_run=true)` 仅规划不启动计算，始终可用。
+  - 统一主控/确认计划提示词、CHGNet 工具描述与 README 同步强调：生成/枚举吸附构型后**只输出模型与静态拓扑/审查结果，绝不自动追加 CHGNet 预筛、弛豫或能量排序**；用户只要求模型时不要启动任何计算。
+- **候选库浏览与侧车元数据自动恢复（仍然只生成/查看模型，不触发计算）**：
+  - 新增只读工具 `list_adsorption_candidates`：读取 `enumerate_adsorption_configurations` 输出目录的 `summary.json`（省略目录时自动选择 `adsorbates/*/summary.json` 中最新生成者），按 `mode` / `priority` / `site_label` / `only_valid` / `limit` 筛选，返回候选表（ID、位点、锚定原子、高度、方位/roll、优先级/评分、接触数、约束/拓扑状态、文件路径）与生成/校验/去重摘要；已加入计划模式只读工具集合，不启动任何计算。
+  - 新增核心模块 `app/core/candidate_meta.py`（`load_candidate_meta` / `candidate_to_adsorbate_entry` / `candidate_doc_meta`）：通过 GUI 或 `open_structure` 重新打开候选文件时，自动读取同名 `.meta.json` 侧车（缺失时回退父目录 `summary.json`），恢复 `adsorbates` 元数据（吸附物原子序号、位点、锚定原子、高度、优先级、candidate_id 等），使 3D 高亮、`audit_model`、`analyze_structure_topology`、`deduplicate_adsorption_configurations` 仍能直接识别该候选。
+- **拓扑校验阈值可配置**：`analyze_structure_topology` 新增 `surface_min_factor`（表面接触合理下限，默认 0.85×共价半径和）、`internal_min_factor`（吸附物内部键长下限，默认 0.75×）、`penetration_tolerance`（允许最低原子低于表面顶层平面的深度，默认 0.30 Å，0–3），并在结果/报告/数据中返回实际阈值；强金属–氧/多重键体系或不同表面起伏可按需调整，无需改代码。
+- **测试与回归**：测试增至 **67 项**，全部通过；新增 CHGNet 显式授权守卫（未授权阻止、dry_run 豁免、意图识别）、候选库筛选/自动定位与侧车元数据恢复、可配置拓扑阈值（表面/内部/穿入）测试。工具总数 **72 个**，智能体 **8 个**；`python main.py --check` 与 GUI 离屏 smoke 通过。
 
 ---
 
@@ -68,7 +82,7 @@ python main.py path\to\POSCAR      # 启动并打开指定结构
 python main.py --check             # 检查依赖与核心模块导入
 # 或双击 run.bat（无控制台窗口）；排查启动问题双击 run_debug.bat
 
-# 单元测试（64 项）
+# 单元测试（67 项）
 python -m unittest discover -s tests -v
 ```
 
@@ -129,6 +143,7 @@ python -m unittest discover -s tests -v
 | `chgnet_bulk` | 变胞体相优化（同时优化晶胞与原子；忽略固定标记） | `fmax=0.05 eV/Å`、`max_steps=300`、`output=CONTCAR` | `CONTCAR`、`OSZICAR`、`XDATCAR`、`OUTCAR`、`relax.pkl`、`chgnet_bulk.log`、`chgnet_result.json` |
 | `chgnet_single_point` | 固定结构单点能（不移动原子；返回总能量、最大力、RMS 力、应力） | `device=auto`、`output=CONTCAR_sp` | `CONTCAR_sp`、`OSZICAR`、`OUTCAR`、`chgnet_single_point.log`、`chgnet_result.json` |
 
+- **严格授权（重要）**：**只有用户明确要求使用 CHGNet 计算时（明确提到 CHGNet/结构弛豫 relax/单点能/受力/应力/体相变胞优化/非晶 AIMD 等），工具层才允许提交 CHGNet 计算**；否则一律阻止启动并返回提示，只生成/检查/保存模型。`plan_amorphous_protocol` 和 `build_amorphous_structure(dry_run=true)` 只规划、不启动计算。枚举/构建吸附构型后不得自动调用 CHGNet 做预筛、弛豫或能量排序。
 - **集成方式**：`app/core/chgnet_opt_runner.py`（本项目内置，参考 `chgnet-opt` 的弛豫与单点能流程并修复固定原子问题、支持 CIF/XSD/CAR/XYZ 等输入）＋ `app/core/chgnet_jobs.py`（唯一工作线程严格串行 FIFO 队列，避免并发占满显存；`pythonw` 启动时优先用兄弟 `python.exe` 捕获输出）。**不引用任何外部目录或脚本路径**。
 - 输入结构必须在当前工作区内（相对工作区路径或工作区内绝对路径；未保存文档先 `save_structure` 到相应目录如 `task-files/<structure>/relax/POSCAR`）；输出全部写入输入结构所在目录，不创建平行任务目录。
 - 对话中工具提交后进入后台串行队列，`ChatPanel` 用 QTimer 每 300 ms 轮询状态并显示「任务标题 · 排队中/运行中 · 耗时 · 日志尾行」，完成后自动把结果写回工具卡片并继续 LLM；界面全程可操作，可点「停止」结束等待（任务仍在后台继续）。串行执行，不要同时提交多个 CHGNet 任务。
@@ -174,15 +189,16 @@ python -m unittest discover -s tests -v
 
 1. `find_inequivalent_adsorption_sites`（只读）：按 spglib 对称性把表面全部位点归并成不等效位点类；查看每类位点的 `type/label`（ontop / bridge / fcc / hcp / hollow4）、对称倍数、代表位点分数坐标、配位顶层原子（1-based）和局部配位环境（顶层/第二/第三层近邻元素与距离）。Cu(111) 4×4 通常为 4 类（ontop ×16、bridge ×48、fcc ×16、hcp ×16）；Cu(100) 为 ontop ×16、bridge ×32、hollow4 ×16。若结构被扰动/asymmetric 导致 spglib 退化，工具自动按环境签名回退分组。
 2. `enumerate_adsorption_configurations`（写文件/打开文档）：
-   - 关键参数：`species`（或 `atoms_text`）、`doc`（可选基底文档，默认当前活动文档；若文档已有吸附物元数据会先移除吸附物）、`site_types`（`all` 或 `ontop,bridge,fcc,hcp,hollow4`）、`modes`（`single,multi`、仅 `single` 或仅 `multi`）、`height`（默认 2.0 Å）、`max_models`（默认 24，1–200）、`anchor_elements`（默认 `auto` = 吸附物全部非等价重原子环境；也可如 `"C,O"` 或 1-based 模板原子序号）、`multi_pairs`（如 `"1-2,1-3"`，默认自动重原子对）、`roll_angles`（如 `"0,90,180,270"`，默认 ≥3 原子用四角度、双原子用 0）、`azimuth_angles`（单位点方位角，默认 `auto`：非线形多原子分子绕表面法向 0/90/180/270°，线形/双原子用 0；可显式 `"0,90"`）、`dedupe_tolerance`（默认 0.25 Å）、`max_tilt`（默认 1.2 Å）、`max_pairs_per_anchor` / `max_pairs_per_label_combo`（控制位点对数量）、`symprec` / `tol`（默认 0.05 / 0.35 Å）、`output_dir`、`output_format`（`poscar` / `cif` / `xyz`，默认 `poscar` 保留固定原子）、`save`（默认 true）、`open_count`（默认 1，0 不打开，-1 打开全部）。
+   - 关键参数：`species`（或 `atoms_text`）、`doc`（可选基底文档，默认当前活动文档；若文档已有吸附物元数据会先移除吸附物）、`site_types`（`all` 或 `ontop,bridge,fcc,hcp,hollow4`）、`modes`（`single,multi`、仅 `single` 或仅 `multi`）、`height`（默认 2.0 Å）、`max_models`（默认 24，1–200）、`anchor_elements`（默认 `auto` = 吸附物全部非等价重原子环境；也可如 `"C,O"` 或 1-based 模板原子序号）、`multi_pairs`（如 `"1-2,1-3"`，默认自动重原子对）、`roll_angles`（如 `"0,90,180,270"`，默认 ≥3 原子用四角度、双原子用 0）、`azimuth_angles`（单位点方位角，默认 `auto`：非线形多原子分子绕表面法向 0/90/180/270°，线形/双原子用 0；可显式 `"0,90"`）、`dedupe_tolerance`（默认 0.25 Å）、`max_tilt`（默认 1.2 Å）、`max_pairs_per_anchor` / `max_pairs_per_label_combo`（控制位点对数量）、`symprec` / `tol`（默认 0.05 / 0.35 Å）、`output_dir`、`output_format`（`poscar` / `cif` / `xyz`，默认 `poscar` 保留固定原子）、`save`（默认 true）、`open_count`（默认 1，0 不打开，-1 打开全部）。**本流程只生成/校验/保存模型，绝不自动启动 CHGNet 计算。**
    - 单位点模式：对每个非等价锚定原子环境 × 每个不等效位点 × 方位角采样放置吸附物；候选必须锚定原子本身与表面成键；方位角旋转绕通过锚定原子的表面法向轴进行并重新校验吸附约束。
    - 多位点/双齿模式：对每个锚定原子对 × 对称不等效表面位点对（ontop/bridge/hollow 任意组合）× 双向锚定分配 × `roll_angles` 做刚体对齐；两锚定原子都必须与表面成键（否则重建/丢弃），避免伪多位点构型。
    - 高度自适应：优先用 `height`；若锚定原子在该高度未与表面形成合理成键接触，按 0.25 Å 步长降低重试（最低 0.9 Å），直到成键且不产生重叠/过短接触；输出候选的 `height` 为实际采用高度。
    - 化学优先级：按默认锚定原子（+）、非 H 锚定（H 锚点扣分）、多位点双锚定接触（+）、合理高度与接触数（+）、拓扑警告（−）计算 `chemistry_score`，并标注 `priority=recommended` 或 `extended`；组内按评分/贴合请求高度排序，组间 single/multi 交错轮询（第一轮覆盖各类位点/锚定环境，增大 `max_models` 可继续选取更多方位角与扩展构型）。
    - 输出目录：默认 `adsorbates/<基底>_<吸附物>_<时间戳>/`，包含 `M001_single_ontop_C.vasp` 等模型文件、每个文件的同名 `.meta.json` 侧车（记录 `species_template`、`added_indices`（0-based）、`adsorbate_indices_1based`、锚定原子/位点/模式/高度/方位角/roll/化学评分/优先级/接触/图哈希等）、`summary.json` 与 `summary.md`；默认把 M001 打开为带吸附物元数据的新文档（可直接 3D 显示、`audit_model` 审查、`analyze_structure_topology` 检查）。
    - 内部校验/去重：每个候选经过空间拓扑校验（内部成键与孤立分子模板**图同构**一致 + 键长偏差提示、内部键长/键角、表面接触不过短、无重叠/过近、不穿入顶层、有吸附接触）+ 吸附体系约束；去重先用 WL 拓扑哈希 + 局部几何描述符（接触模式/近邻基底距离/相对高度/内部原子对距离）快速筛选，再用基底 spglib 对称操作变换 + 按元素匈牙利匹配的最大空间距离（≤ `dedupe_tolerance`）确认真实重复；最后按位点/模式/锚定原子/位点对分组轮询选取，报告生成数、有效数、去重移除数、拒绝原因统计、优先级分布与未选中数。
-3. `analyze_structure_topology`（只读）：空间拓扑计算 + 吸附物校验。输入可为当前/指定文档或工作区结构文件；`adsorbate_indices`（1-based，如 `"65-68"`）省略时自动读取文档吸附物元数据/候选侧车元数据（多吸附物文档自动按条目分组联合校验）；`species` / `atoms_text` 指定孤立分子模板以做图同构与键长偏差检查；`bond_factor` 默认 1.25。输出成键图统计、键长/键角/配位/环秩/孤立原子/重叠/近邻接触、WL 图哈希与吸附物校验结论（✅/⚠/❌ 与具体错误/警告）；多吸附物时额外输出各组摘要与吸附物间最近距离/碰撞/可能成键检查。
+3. `analyze_structure_topology`（只读）：空间拓扑计算 + 吸附物校验。输入可为当前/指定文档或工作区结构文件；`adsorbate_indices`（1-based，如 `"65-68"`）省略时自动读取文档吸附物元数据/候选侧车元数据（多吸附物文档自动按条目分组联合校验）；`species` / `atoms_text` 指定孤立分子模板以做图同构与键长偏差检查；`bond_factor` 默认 1.25；可调阈值 `surface_min_factor`（默认 0.85）、`internal_min_factor`（默认 0.75）、`penetration_tolerance`（默认 0.30 Å）。输出成键图统计、键长/键角/配位/环秩/孤立原子/重叠/近邻接触、WL 图哈希与吸附物校验结论（✅/⚠/❌ 与具体错误/警告）；多吸附物时额外输出各组摘要与吸附物间最近距离/碰撞/可能成键检查。
 4. `deduplicate_adsorption_configurations`（只读）：对候选目录（`input_dir`）或 `files` 列表重新归并近似重复构型；默认从 `.meta.json`/`summary.json` 读取吸附物原子序号，也可用 `adsorbate_indices` 对所有文件显式指定；`tol` 默认 0.25 Å。采用“描述符快速筛选 + 基底对称性允许的元素匹配空间距离确认”两阶段判定，返回唯一构型代表、近似重复成员及其描述符。
+5. `list_adsorption_candidates`（只读）：按 `input_dir`（省略则选 `adsorbates/*/summary.json` 最新）浏览/筛选候选库，可按 `mode`、`priority`、`site_label`、`only_valid` 过滤，仅输出模型清单与摘要，不启动任何计算。重新打开候选文件（GUI 或 `open_structure`）会自动从同名 `.meta.json`/`summary.json` 恢复吸附物元数据，可直接 3D 查看、`audit_model` 与 `analyze_structure_topology` 检查。
 5. 最后用 `audit_model` / `inspect_slab` 复核已打开的候选，向用户汇总不等效位点类、单/多位点覆盖、校验/去重统计与输出路径。
 
 **空间拓扑校验会捕获的典型问题**：
@@ -224,12 +240,12 @@ python -m unittest discover -s tests -v
 | **切晶面** | Miller 指数、厚度、真空（默认 18 Å）、Top 终端、面内 U×V 超胞、加帽 H、固定底层；惯用胞自动约化；slab 自动置底（距底约 2 Å） | 构建 → 切晶面 | `cleave_surface`、`list_surface_terminations` |
 | **超胞 / 晶格** | a×b×c 超胞、3×3 整数矩阵、Niggli 建议、修改 a/b/c/α/β/γ、重定义晶格、翻转真空层、居中/设置真空、标准取向 | 构建 → 超胞 / 晶格… | `build_supercell`、`modify_lattice`、`redefine_lattice`、`suggest_reduced_matrix`、`flip_vacuum`、`center_slab`、`orient_standard` |
 | **吸附物** | ontop / bridge / fcc / hcp / hollow4 位点（靠近晶胞中心优先）、高度、偏移、旋转、锚定元素、自定义坐标；强制吸附体系约束 | 构建 → 添加吸附物 / 查看吸附位点 | `find_adsorption_sites`、`add_adsorbate`；离线：`列出 fcc 位点`、`在 fcc 第 1 个位点加 CO，高度 1.8` |
-| **吸附构型构建智能体** | spglib 对称性/局部配位环境不等效吸附位点类（ontop/bridge/fcc/hcp/hollow4、倍数、配位顶层原子、近邻环境）；遍历吸附物单位点（全非等价重原子锚定环境 + 绕表面法向方位角采样）与多位点/双齿（重原子锚定对 × 对称不等效位点对、双向分配、roll 取向）；两锚定原子均须成键；高度自适应；chemistry_score/recommended-extended 优先级；模板图同构与空间拓扑校验、描述符+对称性空间匹配精确去重、分组交错多样性选取；保存 POSCAR（+ `.meta.json`/`summary.json`/`summary.md`）并打开首个候选 | 对话 | `find_inequivalent_adsorption_sites`、`enumerate_adsorption_configurations`、`deduplicate_adsorption_configurations` |
+| **吸附构型构建智能体** | spglib 对称性/局部配位环境不等效吸附位点类（ontop/bridge/fcc/hcp/hollow4、倍数、配位顶层原子、近邻环境）；遍历吸附物单位点（全非等价重原子锚定环境 + 绕表面法向方位角采样）与多位点/双齿（重原子锚定对 × 对称不等效位点对、双向分配、roll 取向）；两锚定原子均须成键；高度自适应；chemistry_score/recommended-extended 优先级；模板图同构与空间拓扑校验、描述符+对称性空间匹配精确去重、分组交错多样性选取；保存 POSCAR（+ `.meta.json`/`summary.json`/`summary.md`）并打开首个候选；候选库只读筛选、重新打开自动恢复侧车元数据；**只生成模型，不自动触发 CHGNet** | 对话 | `find_inequivalent_adsorption_sites`、`enumerate_adsorption_configurations`、`analyze_structure_topology`、`deduplicate_adsorption_configurations`、`list_adsorption_candidates`、`open_structure` |
 | **原子编辑 / 整理** | 增删改查、按元素/层/z/固定状态筛选、固定/取消固定、切分（T/F、层、片段、元素、选中）、平移、旋转、折回晶胞、移除吸附物 | 编辑菜单 | `add_atom`、`modify_atoms`、`delete_atoms`、`list_atoms`、`get_structure_info`、`select_atoms`、`clear_selection`、`fix_atoms`、`unfix_atoms`、`split_structure`、`translate_structure`、`rotate_structure`、`wrap_atoms`、`strip_adsorbates` |
 | **分子 / 异质结 / NEB / 水盒子** | MK-MOLE 式 LLM 生成分子 POSCAR / 46 个本地模板；2–4 层异质结直接堆叠、UP/DN 晶格匹配与共格应变构建；IDPP/线性 NEB 插点与写出；TIP3P/SPC 水盒子 | 构建菜单 | `build_molecule`、`list_molecules`、`hetero_stack`、`lattice_match`、`build_hetero_from_match`、`neb_interpolate`、`write_neb_images`、`build_water_box` |
 | **模型审查** | 原子间距/重叠、成键与键长统计、配位数/孤立原子、吸附物内部成键与内部键角、锚定接触与位点核对、吸附约束（a/b、真空、镜像距离）、slab 厚度/底部/真空、固定原子；Markdown 报告，可用 `doc` 指定文档 | 构建 / 智能体 → 模型审查；建完模型自动审查兜底 | `audit_model`；离线：`模型审查` |
-| **建模分析** | Slab 指标与约束校验、几何测量（距离/键角/二面角，最小镜像，多组）、成键分析、spglib 对称性（空间群/点群/操作/Wyckoff/独立位点）、结构对比（组成/晶格差异/位移 RMSD）、**空间结构拓扑计算与吸附物校验**（周期成键图、键长/键角/配位/连通分量/环秩/孤立原子/重叠、WL 图哈希；内部成键模板图同构与键长偏差、表面接触过短、穿入顶层；多吸附物分组联合校验与吸附物间碰撞检查） | 对话 | `inspect_slab`、`measure_geometry`、`analyze_bonds`、`analyze_symmetry`、`compare_structures`、`analyze_structure_topology`；离线：`slab 指标`、`成键分析`、`对称性`、`距离 1 2`、`键角 1 2 3`、`二面角 1 2 3 4` |
-| **CHGNet 计算** | 三个内置计算器工具：固定晶胞弛豫（默认 fmax=0.05、保留固定原子）、变胞体相优化（默认 fmax=0.05）、单点能（能量/最大力/RMS 力/应力）；严格串行后台队列，对话自动异步等待 | 对话 | `chgnet_relax`、`chgnet_bulk`、`chgnet_single_point` |
+| **建模分析** | Slab 指标与约束校验、几何测量（距离/键角/二面角，最小镜像，多组）、成键分析、spglib 对称性（空间群/点群/操作/Wyckoff/独立位点）、结构对比（组成/晶格差异/位移 RMSD）、**空间结构拓扑计算与吸附物校验**（周期成键图、键长/键角/配位/连通分量/环秩/孤立原子/重叠、WL 图哈希；内部成键模板图同构与键长偏差、表面接触过短、穿入顶层；阈值 surface_min_factor/internal_min_factor/penetration_tolerance 可调；多吸附物分组联合校验与吸附物间碰撞检查） | 对话 | `inspect_slab`、`measure_geometry`、`analyze_bonds`、`analyze_symmetry`、`compare_structures`、`analyze_structure_topology`；离线：`slab 指标`、`成键分析`、`对称性`、`距离 1 2`、`键角 1 2 3`、`二面角 1 2 3 4` |
+| **CHGNet 计算（仅明确要求时）** | 三个内置计算器工具：固定晶胞弛豫（默认 fmax=0.05、保留固定原子）、变胞体相优化（默认 fmax=0.05）、单点能（能量/最大力/RMS 力/应力）；严格串行后台队列，对话自动异步等待；**未得到用户明确 CHGNet 请求时工具层阻止启动，只生成/检查模型** | 对话（仅明确要求） | `chgnet_relax`、`chgnet_bulk`、`chgnet_single_point` |
 | **非晶构建智能体** | 五段首尾连接熔融-淬火协议规划/严格校验 + CHGNet AIMD 执行；段间温度、时间、步数、位置/晶胞/速度连续；段边界连续性校验 | 对话 | `plan_amorphous_protocol`、`build_amorphous_structure` |
 | **RDF 非晶评估** | 计算径向分布函数 g(r) 与配位数（支持立方/非立方任意周期晶胞 PBC 平移枚举，可算总 RDF 与元素对偏 RDF；返回第一峰/第一谷/第一壳层配位数/长程尾部统计与无序/晶态诊断，输出 CSV 与曲线图 PNG） | 对话 | `calculate_rdf`；离线：`RDF`、`RDF <结构文件>`、`RDF rmax=10` |
 | **计算路径构建** | `task-files/<结构>[/ads_<物种>]/<calc>` 标准目录：结构化批量创建+自动规范化名称+补齐 relax+展开 optical/band+自动核验；批量/单个目录创建与核验；`0.model/` 拒绝、`1.job/` 自动改写、路径限工作区 | 智能体 → 构建路径结构（路径智能体）… 弹窗（readme 编码识别/流式工具卡片/核验摘要/目录树实时刷新） | `build_calculation_paths`、`create_directories`、`create_directory`、`check_path_exists`、`get_directory_tree` |
@@ -245,7 +261,7 @@ python -m unittest discover -s tests -v
 
 ## 计划模式（PLAN MODE）与流程图
 
-- 右侧对话使用**统一主控建模智能体**（全部 71 个工具开放）；**默认计划模式（只读）**：只放行只读工具（结构/文档查询、位点/终端、`audit_model`、`inspect_slab`、`analyze_bonds`、`analyze_structure_topology`、`analyze_symmetry`、`measure_geometry`、`compare_structures`、`find_inequivalent_adsorption_sites`、`deduplicate_adsorption_configurations`、3D 截图、`mp_search`、`cod_search`、`local_structure_search`、`plan_amorphous_protocol`、目录树/路径检查等）与 `present_workflow`；写工具（切面/吸附/保存、`enumerate_adsorption_configurations`、`cod_import_cif`、`local_structure_import`、`convert_structure`、`build_calculation_paths`、`chgnet_*`、`build_amorphous_structure` 等）在执行层被拒绝。
+- 右侧对话使用**统一主控建模智能体**（全部 72 个工具开放）；**默认计划模式（只读）**：只放行只读工具（结构/文档查询、位点/终端、`audit_model`、`inspect_slab`、`analyze_bonds`、`analyze_structure_topology`、`analyze_symmetry`、`measure_geometry`、`compare_structures`、`find_inequivalent_adsorption_sites`、`deduplicate_adsorption_configurations`、`list_adsorption_candidates`、3D 截图、`mp_search`、`cod_search`、`local_structure_search`、`plan_amorphous_protocol`、目录树/路径检查等）与 `present_workflow`；写工具（切面/吸附/保存、`enumerate_adsorption_configurations`、`cod_import_cif`、`local_structure_import`、`convert_structure`、`build_calculation_paths`、`chgnet_*`、`build_amorphous_structure` 等）在执行层被拒绝；`chgnet_*`/非 dry_run 的非晶 AIMD 即使执行模式也需用户明确要求 CHGNet 计算才放行。**
 - `present_workflow` 生成泳道流程图（横轴=操作次序，纵轴=智能体/工具泳道，如 MP-CIF / COD 检索 / 本地结构库 / 格式转换 / 建模工具 / 吸附构型构建 / 模型审查 / CHGNet / 非晶构建 / 主控智能体）；支持节点类型、`depends_on`、`true/false`、`loop_back`、`column`；三次贝塞尔大圆角 + 白色衬底 + 开放 V 形箭头；动态列间距/独立端口/独立通道/底部走线走廊防重叠；支持缩放、拖拽、适应窗口、100%、全屏（F11）、点击步骤详情。
 - 用户回复「确认执行」「按最终方案执行」「改完直接执行」等自动切执行模式并按最终方案连续执行；执行中模型停下询问时自动续跑（≤3 次/回合）；会话保存并恢复 `mode`、`workflow` 事件。
 
@@ -262,7 +278,9 @@ python -m unittest discover -s tests -v
   - `app/agent/chgnet_tools.py`：三个计算器工具 + 非晶规划/构建工具；运行中返回 `job_id`，`ChatPanel._run_tool_at` 检测 `ASYNC_CHGNET_TOOLS` 后用 QTimer 异步轮询 `poll_async_job` 直到完成，期间状态行显示任务状态/耗时/日志尾行。
 - **吸附构型构建** `app/core/adsorption_builder.py`：`find_inequivalent_sites`（spglib 对称操作 + 占位映射并查集归类不等效位点，局部环境签名含配位顶层原子/顶层距离/第二/第三层近邻；spglib 退化回退环境签名分组，并返回对称操作供精确去重）；`_select_single_anchors`（锚定原子按内部成键环境去重，默认遍历全部非等价重原子环境）；`_select_multi_anchor_pairs`（重原子对按元素对/距离/环境去重）；`_parse_azimuth_angles` / `_rotate_adsorbate_about_normal`（单位点绕表面法向方位角采样，保持锚定原子与固定原子标记不变）；`_place_multidentate`（刚体旋转对齐两锚定原子到两位点上方，保持内部键长键角，较低锚定高度=height、较高=height+垂直错位量）；`_chemistry_score`（recommended/extended 优先级评分）；`enumerate_adsorption_configurations` 集成吸附约束、空间拓扑校验、锚定原子成键检查、高度自适应、方位角采样、优先级排序、描述符+对称性空间精确去重、single/multi 交错分组轮询；`summarize_enumeration_markdown` 输出报告。
 - **空间拓扑** `app/core/topology.py`：`compute_topology`（单次最小镜像距离矩阵同时完成判键/最短间距/重叠检查，向量化键角统计与异常键角，配位数/连通分量/环秩/孤立原子、WL 图哈希/等价类）、`graph_isomorphic`（元素标签 + WL 颜色细化 + 回溯，用于模板连接关系检查）、`validate_adsorbate_topology`（模板原子数/元素组成/图同构/键长偏差警告、内部键长 <0.75×半径和异常、键角异常、吸附物–表面接触 <0.85×半径和异常过短、重叠/过近、穿入顶层 <-0.30 Å、无吸附接触）、`validate_spatial_topology`、`validate_adsorbate_groups_topology`（多吸附物分组校验 + 组间距离/碰撞/可能成键检查）、`adsorption_descriptor`（接触模式/近邻基底距离/相对高度/内部距离/图哈希）、`configs_are_duplicates`（快速描述符判定）、`surface_symmetry_ops` + `adsorbate_spatial_rmsd` + `structures_are_duplicates`（基底对称操作 + 按元素匈牙利匹配 + 最小镜像的精确空间重复判定）。
-- **吸附构型工具** `app/agent/adsorbate_tools.py`：`find_inequivalent_adsorption_sites`（只读）、`enumerate_adsorption_configurations`（写 POSCAR/CIF/XYZ + `.meta.json` 侧车 + `summary.json/md`、可打开候选文档并写入吸附物元数据，支持 azimuth_angles/priority/精确去重）、`analyze_structure_topology`（只读，支持文档/候选文件/吸附物序号/模板，自动多吸附物分组联合校验）、`deduplicate_adsorption_configurations`（只读，候选目录/文件列表近似重复归并，接入对称性空间匹配确认）。
+- **吸附构型工具** `app/agent/adsorbate_tools.py`：`find_inequivalent_adsorption_sites`（只读）、`enumerate_adsorption_configurations`（写 POSCAR/CIF/XYZ + `.meta.json` 侧车 + `summary.json/md`、可打开候选文档并写入吸附物元数据，支持 azimuth_angles/priority/精确去重，**不启动 CHGNet**）、`analyze_structure_topology`（只读，支持文档/候选文件/吸附物序号/模板、surface_min_factor/internal_min_factor/penetration_tolerance 阈值，自动多吸附物分组联合校验）、`deduplicate_adsorption_configurations`（只读，候选目录/文件列表近似重复归并，接入对称性空间匹配确认）、`list_adsorption_candidates`（只读候选库浏览/筛选，仅列模型）。
+- **候选侧车元数据** `app/core/candidate_meta.py`：`load_candidate_meta`（同名 `.meta.json` → 省略扩展名 `.meta.json` → 父目录 `summary.json`）、`candidate_to_adsorbate_entry`（恢复 0-based `added_indices`、位点/锚定/优先级等）、`candidate_doc_meta`；供 `open_structure`/GUI 重新打开候选文件时恢复吸附物元数据。
+- **CHGNet 显式授权** `app/agent/chgnet_tools.py`：`text_requests_chgnet` + `_chgnet_launch_guard`；`chgnet_relax` / `chgnet_bulk` / `chgnet_single_point` 及非 `dry_run` 的 `build_amorphous_structure` 未检测到 `controller.chgnet_explicit_request` 时直接返回阻止提示、不提交任务；`ChatPanel._handle_user_text` 按用户消息设置该标记并在计划确认时沿用制定计划时的明确 CHGNet 请求。
 - **RDF** `app/core/rdf.py`：ASE `neighbor_list('ijd', atoms, r_max)` 在任意三斜/立方周期晶胞平移枚举近邻；壳层体积 `4/3π(r_hi³−r_lo³)`，`g(r)=counts·V/(N_A·N_B·shell_vol)`；总 RDF 与元素对偏 RDF；第一峰/第一谷、配位数（累积计数/中心原子数）、长程尾部统计与非晶诊断。
 - **非晶协议** `app/core/amorphous.py`：`STAGE_ORDER` 五段、`PRESETS_PS`（image 20/55/50/60/75 ps；standard 2/5.5/5/6/7.5 ps；quick 0.2/0.55/0.5/0.6/0.75 ps）；`build_protocol` 生成 stages 与 segments（斜坡阶段步数整数分配并线性插值目标温度，首段起始=阶段起始，末段结束=阶段结束，子段首尾相连）；`validate_protocol` 校验阶段顺序/形态、温度首尾连接、时间/步数连续、steps×dt=duration、子段步数与时间守恒、总步数上限等；`format_protocol_markdown` 输出参数表与校验清单。
 - **AIMD 运行器** `app/core/chgnet_aimd_runner.py`：加载输入结构（format_convert 支持多格式）→ 校验协议 → 一次加载 CHGNet 模型 → 创建共享 `Trajectory` 与 `md_out.log` → 对每个 segment 调 `MolecularDynamics`（首段 `starting_temperature=low_temperature`，后续段 `starting_temperature=None` 复用当前 ASE Atoms 的 position/cell/momenta）→ 段边界断言/记录位置、晶胞、动量一致性 → 分小块运行并打印进度 → 汇总写出 `CONTCAR_amorphous`、`XDATCAR`、`OSZICAR`、`log.dat`、`protocol.json`（含 execution 阶段记录与连续性校验）、`chgnet_result.json`；同时支持参考脚本式单段 AIMD 参数。
@@ -306,6 +324,7 @@ buildmodel-only/
 │   │   ├── rdf.py                  # 径向分布函数 RDF（立方/非立方任意周期晶胞 PBC，新增）
 │   │   ├── topology.py             # 空间结构拓扑计算 / 吸附物校验 / 近似重复描述符（新增）
 │   │   ├── adsorption_builder.py   # 不等效位点识别 + 单/多位点吸附构型遍历构建（新增）
+│   │   ├── candidate_meta.py       # 候选 .meta.json/summary.json 侧车元数据读取与文档元数据恢复（新增）
 │   │   └── attachments.py
 │   ├── agent/
 │   │   ├── llm.py tools.py modeling_tools.py specialist_tools.py workflow_progress.py prompts.py offline.py path_agent.py
@@ -314,14 +333,14 @@ buildmodel-only/
 │   │   └── adsorbate_tools.py      # 吸附构型构建智能体工具：不等效位点/遍历构建/空间拓扑/去重（新增）
 │   └── gui/                        # main_window / chat_panel / chat_widgets / flowchart / viewer / dialogs / ...
 │       └── assets/                 # viewer.html, viewer.js, 3Dmol-min.js
-└── tests/test_core.py              # 64 项单元测试
+└── tests/test_core.py              # 67 项单元测试
 ```
 
 ---
 
 ## 测试与其他说明
 
-- 测试：`python -m unittest discover -s tests -v`（64 项，全部通过；覆盖 COD 参数与 mock 检索/导入、本地补充库检索/导入/格式转换、CIF→XSD/CAR/XYZ/PDB/POSCAR 往返、CHGNet 三工具注册/默认 fmax=0.05/串行队列、五段非晶协议校验与段间连续性/工具 dry_run、立方与非立方晶胞 RDF、spglib 不等效吸附位点/Cu(100)/Cu(110) hollow4/Pt(111)/Au 掺杂 Cu(111)、单/多位点吸附构型遍历、高度自适应与方位角采样、COOH 多锚定环境、化学优先级、空间拓扑校验（重叠/过短键/断键/异常键角/图同构/WL 哈希置换不变）、对称性精确去重、多吸附物联合校验与碰撞检测、候选文件/侧车/summary 输出、近似重复归并、吸附/拓扑工作流进度推进、run.bat CRLF 校验等）。
+- 测试：`python -m unittest discover -s tests -v`（67 项，全部通过；覆盖 COD 参数与 mock 检索/导入、本地补充库检索/导入/格式转换、CIF→XSD/CAR/XYZ/PDB/POSCAR 往返、CHGNet 三工具注册/默认 fmax=0.05/串行队列与**显式授权守卫（未授权阻止、dry_run 豁免、意图识别）**、五段非晶协议校验与段间连续性/工具 dry_run、立方与非立方晶胞 RDF、spglib 不等效吸附位点/Cu(100)/Cu(110) hollow4/Pt(111)/Au 掺杂 Cu(111)、单/多位点吸附构型遍历、高度自适应与方位角采样、COOH 多锚定环境、化学优先级、空间拓扑校验（重叠/过短键/断键/异常键角/图同构/WL 哈希置换不变/可配置阈值）、对称性精确去重、多吸附物联合校验与碰撞检测、候选文件/侧车/summary 输出、候选库筛选与侧车元数据恢复、近似重复归并、吸附/拓扑工作流进度推进、run.bat CRLF 校验等）。
 - `config.ini` 含 LLM API Key 明文（已 `.gitignore`），请勿提交/分享；会话在 `data/sessions/`。
 - COD 检索需联网访问 `https://qiserver.ugr.es/cod/`；本地补充库、MP-CIF 与所有建模/审查/格式转换功能离线可用。
 - CHGNet 工具依赖本机 `chgnet` / `torch` 与可选 CUDA（`device=auto` 自动回退 CPU）；内置运行器均在本项目 `app/core/` 下，不引用外部 `ChGNetCalculater` 路径；输出写入输入结构所在目录。

@@ -1169,7 +1169,7 @@ class TestSpecialistAgents(unittest.TestCase):
     def test_plan_mode_guard_and_workflow(self):
         from app.agent import prompts, specialist_tools, tools
 
-        self.assertEqual(len(tools.TOOLS), 71)
+        self.assertEqual(len(tools.TOOLS), 72)
         # 计算 / 后处理 / 报告 / 知识库 / 语音相关工具已移除，仅保留建模与审查工具
         for removed in ("chgnet_check", "chgnet_freq", "chgnet_neb", "chgnet_wait_job",
                         "plot_energy_profile", "export_structure_image", "generate_research_report",
@@ -1182,7 +1182,8 @@ class TestSpecialistAgents(unittest.TestCase):
                      "local_structure_import", "convert_structure", "chgnet_relax", "chgnet_bulk",
                      "chgnet_single_point", "plan_amorphous_protocol", "build_amorphous_structure", "calculate_rdf",
                      "find_inequivalent_adsorption_sites", "analyze_structure_topology",
-                     "enumerate_adsorption_configurations", "deduplicate_adsorption_configurations"):
+                     "enumerate_adsorption_configurations", "deduplicate_adsorption_configurations",
+                     "list_adsorption_candidates"):
             self.assertIn(name, tools.TOOLS, name)
         # 统一主控智能体：执行模式可用全部工具；计划模式仅只读 + 流程图
         self.assertIsNone(specialist_tools.allowed_tools_for("orchestrator", "execute"))
@@ -1195,7 +1196,7 @@ class TestSpecialistAgents(unittest.TestCase):
         for ro in ("audit_model", "inspect_slab", "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures",
                    "cod_search", "local_structure_library_info", "local_structure_search", "plan_amorphous_protocol",
                    "calculate_rdf", "find_inequivalent_adsorption_sites", "analyze_structure_topology",
-                   "deduplicate_adsorption_configurations"):
+                   "deduplicate_adsorption_configurations", "list_adsorption_candidates"):
             self.assertIn(ro, plan_allowed, ro)
         for rw in ("cleave_surface", "add_adsorbate", "save_structure", "wrap_atoms", "strip_adsorbates",
                    "create_directory", "create_directories", "build_calculation_paths", "mp_import_cif",
@@ -1220,6 +1221,7 @@ class TestSpecialistAgents(unittest.TestCase):
                       "build_amorphous_structure", "calculate_rdf", "五段首尾连接", "Preparation", "Melting", "Quenching", "Equilibration",
                       "find_inequivalent_adsorption_sites", "enumerate_adsorption_configurations",
                       "analyze_structure_topology", "deduplicate_adsorption_configurations",
+                      "list_adsorption_candidates", "严格授权规则", "仅生成模型",
                       "吸附构型构建", "不等效", "空间拓扑", "WL 拓扑哈希"):
             self.assertIn(token, sys_prompt, token)
         for removed in ("plot_energy_profile", "generate_research_report", "export_structure_image",
@@ -2093,6 +2095,12 @@ class TestV21Features(unittest.TestCase):
 
             fake_status = {"ok": True, "job_id": "fake_job_1", "status": "queued", "kind": "relax",
                            "title": "CHGNet 结构优化", "elapsed": 0.0, "work_dir": str(ws)}
+            # 未得到用户明确 CHGNet 请求时，工具层必须阻止启动计算
+            with patch.object(chgnet_jobs, "start_opt", side_effect=AssertionError("不应启动 CHGNet")):
+                blocked = tools.execute_tool(ctrl, "chgnet_relax", {"input": "POSCAR"})
+                self.assertFalse(blocked["ok"])
+                self.assertIn("已阻止启动 CHGNet", blocked["message"])
+            ctrl.chgnet_explicit_request = True
             with patch.object(chgnet_jobs, "start_opt", fake_start_opt), patch.object(chgnet_jobs.JOB_MANAGER, "status", lambda jid: dict(fake_status)):
                 r = tools.execute_tool(ctrl, "chgnet_relax", {"input": "POSCAR"})
                 self.assertTrue(r["ok"], r)
@@ -2786,6 +2794,168 @@ class TestV24Optimizations(unittest.TestCase):
         self.assertLess(info_au["symmetry_operations"], 192)
         environments = [tuple(c["environment"].get("coordinated_top_elements") or []) for c in info_au["inequivalent"]]
         self.assertTrue(any("Au" in env for env in environments), environments)
+
+
+class TestV25ModelOnlyOptimizations(unittest.TestCase):
+    """v2.5 优化：CHGNet 显式授权守卫、候选库浏览/侧车元数据恢复、阈值可配置。"""
+
+    @staticmethod
+    def _slab():
+        res = surface.cleave(cu_bulk(), (1, 1, 1), thickness=8.0, vacuum=18.0, supercell=(4, 4))
+        return ops.center_slab(ops.align_normal_to_z(res["slabs"][0]["atoms"]))
+
+    def test_chgnet_requires_explicit_user_request(self):
+        from unittest.mock import patch
+        from app.agent import chgnet_tools, tools
+        from app.core import chgnet_jobs
+
+        # 意图识别：仅建模/生成模型/去重等不触发 CHGNet；明确要求计算方法触发
+        for text in (
+            "枚举 Cu(111) 上 COOH 的单位点和多位点吸附构型并去重",
+            "生成 Cu(100) 吸附 CO 的候选模型库，只生成模型",
+            "审查当前吸附模型并输出拓扑报告",
+            "对候选结构做空间拓扑验证，不要计算",
+        ):
+            self.assertFalse(chgnet_tools.text_requests_chgnet(text), text)
+        for text in (
+            "使用 CHGNet 对模型进行结构弛豫",
+            "用 chgnet 算单点能",
+            "做单点能计算并返回最大力",
+            "对当前结构 relax，fmax 0.05",
+            "构建非晶结构，运行五段熔融-淬火 AIMD",
+        ):
+            self.assertTrue(chgnet_tools.text_requests_chgnet(text), text)
+
+        with tempfile.TemporaryDirectory(prefix="cb_chg_guard_") as td:
+            ws = Path(td)
+            from app.core.io import write_structure
+
+            write_structure(cu_bulk(), ws / "POSCAR")
+            ctrl = TestV21Features._Dummy(ws)
+            with patch.object(chgnet_jobs, "start_opt", side_effect=AssertionError("不应启动")), \
+                 patch.object(chgnet_jobs, "start_single_point", side_effect=AssertionError("不应启动")), \
+                 patch.object(chgnet_jobs, "start_amorphous", side_effect=AssertionError("不应启动")):
+                for name, args in (
+                    ("chgnet_relax", {"input": "POSCAR"}),
+                    ("chgnet_bulk", {"input": "POSCAR"}),
+                    ("chgnet_single_point", {"input": "POSCAR"}),
+                    ("build_amorphous_structure", {"preset": "quick", "input": "POSCAR"}),
+                ):
+                    res = tools.execute_tool(ctrl, name, args)
+                    self.assertFalse(res["ok"], name)
+                    self.assertIn("已阻止启动 CHGNet", res["message"], name)
+                    self.assertIn("仅生成", res["message"], name)
+                # 工具层即使被请求，也必须在 controller 明确授权后才允许启动；此处仅验证 dry_run 不被守卫拦截
+                ctrl.new_document(cu_bulk(), "Cu bulk", dirty=False, meta={})
+                dry = tools.execute_tool(ctrl, "build_amorphous_structure", {
+                    "preset": "custom", "durations_ps": [0.002, 0.004, 0.002, 0.004, 0.002],
+                    "timestep_fs": 1.0, "ramp_chunks": 2, "dry_run": True,
+                })
+                self.assertTrue(dry["ok"], dry)
+                self.assertTrue(dry["data"]["dry_run"])
+            # 提示词/注册表都必须明确禁止未授权自动 CHGNet
+            from app.agent import prompts, specialist_tools
+
+            self.assertIn("严格授权规则", prompts.SYSTEM_PROMPT)
+            self.assertIn("仅生成模型", prompts.SYSTEM_PROMPT)
+            self.assertNotIn("chgnet_relax", specialist_tools.allowed_tools_for("orchestrator", "plan"))
+
+    def test_candidate_library_listing_and_sidecar_metadata(self):
+        from app.agent import tools
+        from app.core import candidate_meta, format_convert
+
+        slab = self._slab()
+        with tempfile.TemporaryDirectory(prefix="cb_cand_lib_") as td:
+            ws = Path(td)
+            ctrl = TestV21Features._Dummy(ws)
+            ctrl.new_document(slab, "Cu111", dirty=False, kind="slab", meta={"kind": "slab"})
+            r_enum = tools.execute_tool(ctrl, "enumerate_adsorption_configurations", {
+                "species": "CO", "max_models": 8, "output_dir": "adsorbates/run_test", "open_count": 0,
+            })
+            self.assertTrue(r_enum["ok"], r_enum)
+            cands = r_enum["data"]["candidates"]
+            # 自动找到最近生成的 adsorbates/*/summary.json
+            r_list = tools.execute_tool(ctrl, "list_adsorption_candidates", {})
+            self.assertTrue(r_list["ok"], r_list)
+            self.assertEqual(r_list["data"]["total_candidates"], len(cands))
+            self.assertEqual(r_list["data"]["input_dir"], "adsorbates/run_test")
+            self.assertIn("候选库", r_list["message"])
+            self.assertIn("不会自动启动 CHGNet", r_list["message"])
+            # 过滤：模式 / 优先级 / 位点 / 仅有效
+            r_single = tools.execute_tool(ctrl, "list_adsorption_candidates", {"mode": "single"})
+            self.assertTrue(r_single["ok"])
+            self.assertTrue(all(c.get("mode") == "single" for c in r_single["data"]["candidates"]))
+            r_rec = tools.execute_tool(ctrl, "list_adsorption_candidates", {"priority": "recommended", "only_valid": True})
+            self.assertTrue(r_rec["ok"])
+            self.assertTrue(all(c.get("priority") == "recommended" for c in r_rec["data"]["candidates"]))
+            r_ontop = tools.execute_tool(ctrl, "list_adsorption_candidates", {"site_label": "ontop"})
+            self.assertTrue(r_ontop["ok"])
+            self.assertTrue(all("ontop" in (c.get("site_labels") or []) for c in r_ontop["data"]["candidates"]))
+            self.assertFalse(tools.execute_tool(ctrl, "list_adsorption_candidates", {"input_dir": "missing_dir"})["ok"])
+            # 侧车元数据读取与文档元数据恢复
+            c0 = cands[0]
+            cand_path = ws / c0["relative_file"]
+            side = candidate_meta.load_candidate_meta(cand_path)
+            self.assertEqual(side.get("species_template"), "CO")
+            doc_meta = candidate_meta.candidate_doc_meta(side, fmt="poscar", natoms=len(slab) + 2)
+            self.assertEqual(doc_meta.get("kind"), "adsorption")
+            entry = doc_meta["adsorbates"][0]
+            self.assertEqual(entry["added_indices"], c0["added_indices_0based"])
+            self.assertEqual(entry["name"], "CO")
+            self.assertEqual(entry["site_label"], c0["site_labels"][0])
+            self.assertEqual(entry["priority"], c0.get("priority"))
+            # 打开候选文件后可直接被 audit_model / analyze_structure_topology 识别
+            ctrl2 = TestV21Features._Dummy(ws)
+            doc_open = ctrl2.new_document(
+                format_convert.read_structure_any(cand_path)[0], "reopened", path=str(cand_path),
+                dirty=False, kind=doc_meta.get("kind", "structure"), meta=doc_meta,
+            )
+            self.assertEqual(len(ctrl2.docs), 1)
+            r_topo = tools.execute_tool(ctrl2, "analyze_structure_topology", {})
+            self.assertTrue(r_topo["ok"], r_topo)
+            self.assertEqual(len(r_topo["data"]["adsorbate_indices"]), 2)
+
+    def test_configurable_topology_thresholds(self):
+        from app.agent import tools
+        from app.core import topology
+
+        slab = self._slab()
+        good, info = adsorb.add_adsorbate(slab, "CO", site="ontop", site_index=0, height=2.0)
+        ads_idx = info["added_indices"]
+        base = topology.validate_adsorbate_topology(good, ads_idx, species="CO")
+        self.assertTrue(base["ok"], base["errors"])
+        self.assertEqual(base["metrics"]["thresholds"]["surface_min_factor"], 0.85)
+        self.assertEqual(base["metrics"]["thresholds"]["internal_min_factor"], 0.75)
+        # 提高表面接触下限系数：Cu–C 2.0 Å 低于 1.1×2.08 Å → 报过短错误
+        strict_s = topology.validate_adsorbate_topology(good, ads_idx, species="CO", surface_min_factor=1.1)
+        self.assertFalse(strict_s["ok"])
+        self.assertTrue(any("1.1×半径和" in e for e in strict_s["errors"]), strict_s["errors"])
+        # 提高内部键下限系数：C–O 1.14 Å 低于 0.9×1.42 Å → 报内部键过短
+        strict_i = topology.validate_adsorbate_topology(good, ads_idx, species="CO", internal_min_factor=0.9)
+        self.assertFalse(strict_i["ok"])
+        self.assertTrue(any("0.9×半径和" in e for e in strict_i["errors"]), strict_i["errors"])
+        # 穿入允差可调：人为下移 2.15 Å 使最低原子约为 -0.15 Å，默认告警；更小允差 0.1 Å 报错
+        sub_idx = [i for i in range(len(good)) if i not in set(ads_idx)]
+        _a, _b, n_hat = adsorb._inplane_basis(good[sub_idx])
+        low = good.copy()
+        low.positions[ads_idx] -= 2.15 * n_hat[None, :]
+        loose = topology.validate_adsorbate_topology(low, ads_idx, species="CO", penetration_tolerance=0.40)
+        tight = topology.validate_adsorbate_topology(low, ads_idx, species="CO", penetration_tolerance=0.02)
+        self.assertTrue(any("0.40" in w or "略低于" in w for w in loose["warnings"]) or any("略低于" in w for w in loose["warnings"]))
+        self.assertTrue(any("穿入" in e or "超过穿入允差" in e for e in tight["errors"]), tight["errors"])
+        # 工具层参数传递与返回阈值
+        with tempfile.TemporaryDirectory(prefix="cb_thr_") as td:
+            ctrl = TestV21Features._Dummy(Path(td))
+            ctrl.new_document(good, "Cu111+CO", dirty=False, meta={
+                "kind": "adsorption",
+                "adsorbates": [{"name": "CO", "formula": "CO", "added_indices": list(ads_idx), "anchor_element": "C", "site_label": "ontop"}],
+            })
+            r_ok = tools.execute_tool(ctrl, "analyze_structure_topology", {})
+            self.assertTrue(r_ok["ok"], r_ok)
+            r_strict = tools.execute_tool(ctrl, "analyze_structure_topology", {"surface_min_factor": 1.1})
+            self.assertFalse(r_strict["ok"])
+            self.assertEqual(r_strict["data"]["thresholds"]["surface_min_factor"], 1.1)
+            self.assertIn("1.1", r_strict["message"])
 
 
 if __name__ == "__main__":

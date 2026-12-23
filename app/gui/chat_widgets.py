@@ -50,6 +50,7 @@ TOOL_DISPLAY_NAMES: dict[str, str] = {
     "enumerate_adsorption_configurations": "遍历构建吸附构型",
     "analyze_structure_topology": "空间结构拓扑分析",
     "deduplicate_adsorption_configurations": "吸附构型近重复归并",
+    "list_adsorption_candidates": "列出吸附构型候选库",
     "add_adsorbate": "添加吸附物",
     "add_atom": "添加原子",
     "delete_atoms": "删除原子",
@@ -110,6 +111,7 @@ _SUMMARY_KEYS = (
     "rmax", "dr", "pairs", "partial", "steps", "stages", "preparation_temperature", "equilibration_temperature",
     "site_types", "site_type", "modes", "anchor_elements", "multi_pairs", "max_models", "roll_angles",
     "azimuth_angles", "dedupe_tolerance", "adsorbate_indices", "input_dir", "tol", "bond_factor", "open_count",
+    "priority", "site_label", "only_valid", "surface_min_factor", "internal_min_factor", "penetration_tolerance",
 )
 
 
@@ -973,7 +975,7 @@ class WelcomeBlock(QFrame):
                 "• <b>空间结构拓扑</b>：analyze_structure_topology 计算成键图、键长/键角、配位、环秩与 WL 拓扑哈希，并校验吸附物内部成键模板、表面成键接触与穿入基底等问题；deduplicate_adsorption_configurations 可对候选库去重归并",
                 "• <b>模型审查</b>：核查间距/重叠、成键与键长、吸附物内部键角、锚定接触与位点一致性、吸附约束（a/b ≥ 10 Å、真空 ≥ 15 Å、镜像距离 > 5 Å）、固定原子等；也可做几何测量、成键分析、对称性分析与结构对比",
                 "• <b>数据检索与格式转换</b>：MP 库没有的 CIF 可用 COD 在线检索（cod_search → cod_import_cif）或本地补充库（CoRE-COFs / Crystal_structures：local_structure_search → local_structure_import）；convert_structure 支持 CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB 互转",
-                "• <b>CHGNet 与非晶</b>：chgnet_relax / chgnet_bulk（默认 fmax=0.05 eV/Å）/ chgnet_single_point 三个内置计算器工具；非晶构建智能体按五段首尾连接熔融-淬火 AIMD 协议（Preparation → Melting → Melting plateau → Quenching → Equilibration）构建非晶结构，温度/步长/步数等参数可自由修改；calculate_rdf 计算 RDF（支持立方/非立方周期晶胞）评估非晶状态",
+                "• <b>CHGNet 与非晶（仅明确要求时启动）</b>：chgnet_relax / chgnet_bulk（默认 fmax=0.05 eV/Å）/ chgnet_single_point 三个内置计算器工具；非晶构建智能体按五段首尾连接熔融-淬火 AIMD 协议（Preparation → Melting → Melting plateau → Quenching → Equilibration）构建非晶结构，温度/步长/步数等参数可自由修改；calculate_rdf 计算 RDF（支持立方/非立方周期晶胞）评估非晶状态；未明确要求使用 CHGNet 时只生成/检查/保存模型，不自动启动任何 CHGNet 计算",
                 "• <b>计算路径构建</b>：按 task-files/<结构>[/ads_<物种>]/relax 规范一次性批量创建并核验计算目录",
                 "• <b>默认计划模式</b>：当前默认在「计划」模式（只读），我会先输出泳道流程图（横轴=次序、纵轴=智能体/工具）与分步方案；最后一个流程图会悬浮在会话框右上角追踪进度；方案确定后回复 <b>「确认执行」</b> 会自动切到执行模式并按最终方案连续执行（也可点输入区左下角「执行」手动切换）",
                 "点击「思考过程」「工具调用」卡片可展开 / 收起细节；生成过程中可随时点「停止」。",
