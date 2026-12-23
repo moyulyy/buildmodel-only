@@ -29,6 +29,7 @@ HELP_TEXT = """离线命令模式支持以下常用指令（自然语言，参�
 • 格式转换：`转换格式 <输入路径> <输出路径>`（支持 CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB 互转，按扩展名判断目标格式）
 • COD 检索：`COD 检索 TiO2`、`COD 检索 sg:225`、`COD 导入 1010942`
 • 本地补充结构库：`本地结构检索 UiO-66`、`本地结构导入 crystal:MOFs/UiO/UiO-66.cif`
+• 径向分布函数 RDF：`RDF`（分析当前活动文档）、`RDF <结构文件路径>`、`RDF rmax=10`（评估非晶/无序状态，支持立方/非立方周期晶胞，输出 CSV/PNG）
 • CHGNet / 非晶：请通过顶部「智能体」自然语言对话调用 `chgnet_relax` / `chgnet_bulk` / `chgnet_single_point` / `plan_amorphous_protocol` / `build_amorphous_structure`
 没有匹配到的指令会显示本帮助。配置 LLM（右上角设置 → 模型服务）后可用任意自然语言对话。"""
 
@@ -692,6 +693,22 @@ def interpret(controller, text: str) -> str:
     m_local_import = re.search(r"^(?:本地结构导入|local\s*import)\s*[:：]?\s*(.+)$", raw, re.I)
     if m_local_import:
         return _run(controller, "local_structure_import", id=m_local_import.group(1).strip())
+    if re.search(r"(^|\s)(rdf|径向分布函数|径向分布)(\s|$)", query, re.I):
+        m_rdf = re.search(r"^(?:RDF|计算\s*RDF|径向分布函数?)\s*[:：]?\s*(.*)$", query, re.I)
+        rest = (m_rdf.group(1).strip() if m_rdf else "")
+        args_rdf: dict[str, Any] = {}
+        if rest:
+            m_rmax = re.search(r"rmax\s*=\s*([0-9.]+)", rest, re.I)
+            if m_rmax:
+                args_rdf["rmax"] = float(m_rmax.group(1))
+            rest_wo = re.sub(r"rmax\s*=\s*[0-9.]+", "", rest, flags=re.I).strip()
+            m_dr = re.search(r"dr\s*=\s*([0-9.]+)", rest_wo, re.I)
+            if m_dr:
+                args_rdf["dr"] = float(m_dr.group(1))
+                rest_wo = re.sub(r"dr\s*=\s*[0-9.]+", "", rest_wo, flags=re.I).strip()
+            if rest_wo:
+                args_rdf["input"] = rest_wo.strip('"\'')
+        return _run(controller, "calculate_rdf", **args_rdf)
     if re.search(r"截图|截屏|screenshot", query, re.I) and re.search(r"3d|视图|结构|截|view", query, re.I):
         m = re.search(r"(?:到|保存到|为|as)\s+([^\s]+\.png)", raw, re.I)
         return _run(controller, "capture_viewer_screenshot", path=(m.group(1) if m else None))

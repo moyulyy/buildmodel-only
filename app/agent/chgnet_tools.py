@@ -297,13 +297,28 @@ def t_chgnet_single_point(controller, args):
 # --------------------------------------------------------------------------- #
 def _protocol_from_args(args: dict[str, Any]) -> dict[str, Any]:
     preset = str(_s(args, "preset", amorphous.DEFAULT_PRESET) or amorphous.DEFAULT_PRESET)
+    stages = args.get("stages")
+    if isinstance(stages, str) and stages.strip():
+        import json as _json
+
+        try:
+            stages = _json.loads(stages)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"stages 需要是 5 个阶段对象的数组（JSON 解析失败：{exc}）") from exc
     durations = args.get("durations_ps")
+    steps = args.get("steps")
+    prep_t = args.get("preparation_temperature")
+    eq_t = args.get("equilibration_temperature")
     return amorphous.build_protocol(
         preset=preset,
         durations_ps=durations,
+        steps=steps,
+        stages=stages if isinstance(stages, list) and stages else None,
         timestep_fs=float(_float(args, "timestep_fs", amorphous.DEFAULT_TIMESTEP_FS)),
         low_temperature=float(_float(args, "low_temperature", amorphous.DEFAULT_LOW_TEMPERATURE)),
+        preparation_temperature=None if prep_t in (None, "") else float(prep_t),
         melting_temperature=float(_float(args, "melting_temperature", amorphous.DEFAULT_MELTING_TEMPERATURE)),
+        equilibration_temperature=None if eq_t in (None, "") else float(eq_t),
         ramp_chunks=int(_int(args, "ramp_chunks", amorphous.DEFAULT_RAMP_CHUNKS)),
         thermostat=str(_s(args, "thermostat", amorphous.DEFAULT_THERMOSTAT) or amorphous.DEFAULT_THERMOSTAT),
         ensemble=str(_s(args, "ensemble", "nvt") or "nvt"),
@@ -312,13 +327,30 @@ def _protocol_from_args(args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+_STAGE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "description": "单个阶段参数（可自定义起止温度、步数或时长、子段数）",
+    "properties": {
+        "name": {"type": "string", "enum": list(amorphous.STAGE_ORDER), "description": "阶段名（按顺序可省略，默认 preparation / melting / melting_plateau / quenching / equilibration）"},
+        "start_temperature": {"type": "number", "description": "起始温度 K（必须等于上一阶段结束温度以实现首尾连接）"},
+        "end_temperature": {"type": "number", "description": "结束温度 K"},
+        "steps": {"type": "integer", "description": "该阶段总步数（与 duration_ps 二选一；优先使用 steps）"},
+        "duration_ps": {"type": "number", "description": "该阶段时长 ps（与 steps 二选一；换算为整数步）"},
+        "ramp_chunks": {"type": "integer", "description": "可选：该段为升温/降温斜坡时拆分的子段数"},
+    },
+}
+
 _AMORPHOUS_PROPS: dict[str, Any] = {
-    "preset": {"type": "string", "enum": ["standard", "image", "quick", "custom"], "description": "协议预设：standard（默认，26 ps 比例缩放版）/ image（示意图完整 260 ps）/ quick（2.6 ps 测试）/ custom（需给 durations_ps）"},
-    "durations_ps": {"type": "array", "items": {"type": "number"}, "description": "可选：五段时长（ps）[preparation, melting, melting_plateau, quenching, equilibration]，覆盖预设；每个阶段必须 > 0 且能被 timestep 整除为整数步"},
-    "timestep_fs": {"type": "number", "description": "时间步长（fs，0.25–2.0；默认 1.0；含 H 体系建议 ≤1.0）"},
-    "low_temperature": {"type": "number", "description": "低温（Preparation / Quenching 终点 / Equilibration，K；默认 300）"},
-    "melting_temperature": {"type": "number", "description": "熔化平台温度（K；默认 1500，需高于 low_temperature 且 ≥800）"},
-    "ramp_chunks": {"type": "integer", "description": "升温/淬火斜面各拆分的子段数（默认 10）"},
+    "preset": {"type": "string", "enum": ["standard", "image", "quick", "custom"], "description": "参考预设（仅作基线，参数可按需覆盖）：standard（默认 26 ps）/ image（示意图 260 ps：0-20-75-125-185-260 ps）/ quick（2.6 ps 测试）/ custom（自定义时长/步数/stages）"},
+    "stages": {"type": "array", "items": _STAGE_SCHEMA, "description": "可选：完整自定义 5 个阶段（顺序 preparation → melting → melting_plateau → quenching → equilibration）；每段给 start_temperature / end_temperature 与 steps（或 duration_ps），相邻段温度必须首尾相连（前段结束=后段起始）；提供 stages 时忽略 durations_ps/steps/温度节点与预设"},
+    "durations_ps": {"type": "array", "items": {"type": "number"}, "description": "可选：五段时长（ps）[preparation, melting, melting_plateau, quenching, equilibration]；每个阶段 >0，且与 timestep 换算为整数步（否则请用 steps）"},
+    "steps": {"type": "array", "items": {"type": "integer"}, "description": "可选：五段步数（正整数）[preparation, melting, melting_plateau, quenching, equilibration]；直接指定每段步数（时长=steps×timestep/1000 ps），优先于 durations_ps"},
+    "timestep_fs": {"type": "number", "description": "统一时间步长 fs（0.25–2.0，可修改；默认 1.0；含 H 体系建议 ≤1.0）"},
+    "low_temperature": {"type": "number", "description": "低温基线 K（默认 300；未单独给 preparation_temperature / equilibration_temperature 时用于 Preparation 与 Equilibration，并作为 Quenching 终点）"},
+    "preparation_temperature": {"type": "number", "description": "可选：Preparation 恒温温度 K（默认等于 low_temperature）"},
+    "melting_temperature": {"type": "number", "description": "熔化平台温度 K（默认 1500，可修改；需高于 Preparation 温度）"},
+    "equilibration_temperature": {"type": "number", "description": "可选：Equilibration 恒温（及 Quenching 终点）温度 K（默认等于 low_temperature）"},
+    "ramp_chunks": {"type": "integer", "description": "升温/淬火斜坡默认拆分的子段数（默认 10，可修改）"},
     "thermostat": {"type": "string", "description": "恒温器：Nose-Hoover（默认）/ Berendsen / Berendsen_inhomogeneous"},
     "loginterval": {"type": "integer", "description": "轨迹/日志记录间隔步数（默认 10）"},
     "seed": {"type": "integer", "description": "随机种子（默认 42）"},
@@ -328,9 +360,12 @@ _AMORPHOUS_PROPS: dict[str, Any] = {
 @tool(
     "plan_amorphous_protocol",
     "规划并严格校验五段首尾连接非晶构建协议（只读，不提交计算）："
-    "Preparation（低温准备）→ Melting（线性升温）→ Melting plateau（高温熔化平台）→ Quenching（线性降温淬火）→ Equilibration（低温平衡）。"
-    "校验 5 段顺序与形态、相邻段温度首尾连接（前段结束温度=后段起始温度）、时间轴/步数连续累计、"
-    "每段 steps × timestep_fs = duration_ps、升温/淬火子段线性拆分且总步数守恒、总步数上限；返回 Markdown 参数表与完整协议 JSON。",
+    "Preparation（准备）→ Melting（升温熔化）→ Melting plateau（熔化平台）→ Quenching（降温淬火）→ Equilibration（平衡）。"
+    "注意：温度、步长、步数/时长参数均可修改，不要求与示意图完全一致——可用 stages 逐段给出起止温度与 steps/duration_ps，"
+    "或用 preparation_temperature / low_temperature / melting_temperature / equilibration_temperature + timestep_fs + steps 或 durations_ps 组合；"
+    "preset（standard/image/quick）仅作参考基线。校验内容：5 段顺序、相邻段温度首尾连接（前段结束温度=后段起始温度）、时间轴/步数连续累计、"
+    "统一 timestep 下每段 steps × timestep_fs = duration_ps、升温/淬火子段线性拆分且子段温度/时间/步数守恒、总步数上限；"
+    "返回 Markdown 参数表、校验项与完整协议 JSON（含 warnings 语义提示）。",
     {"type": "object", "properties": _AMORPHOUS_PROPS},
 )
 def t_plan_amorphous_protocol(controller, args):
@@ -341,10 +376,11 @@ def t_plan_amorphous_protocol(controller, args):
         return fail(f"非晶协议参数校验失败：{exc}")
     md = amorphous.format_protocol_markdown(protocol, validation)
     md += (
-        "\n\n参数说明：温度与时长单位分别为 K 与 ps；升温/淬火阶段各拆分为 "
+        "\n\n参数说明：温度与时长单位分别为 K 与 ps；步长与每段步数/时长、各段起止温度均可按材料与算力自由修改（不要求与示意图完全一致）；"
+        "升温/淬火阶段各拆分为 "
         f"{protocol.get('ramp_chunks')} 个子段线性控温；执行时每段直接复用上一段最终结构/速度（不重置速度），"
         "因此时间与温度曲线首尾连接。确认参数后调用 build_amorphous_structure 提交计算；"
-        "建议先用 preset=quick 或小体系短时长测试后再跑完整 protocol。"
+        "建议先用 preset=quick 或小体系短步数测试后再跑完整 protocol。"
     )
     return ok(md, protocol=protocol, validation=validation)
 
@@ -353,6 +389,7 @@ def t_plan_amorphous_protocol(controller, args):
     "build_amorphous_structure",
     "构建非晶结构（非晶构建智能体核心工具）：按五段首尾连接熔融-淬火协议运行 CHGNet AIMD（Preparation → Melting → Melting plateau → Quenching → Equilibration）。"
     "参考非晶形成动力学：高温熔化使原子高度无序，快速降温淬火使无序结构被冻结，再低温平衡得到非晶结构。"
+    "温度、步长（timestep_fs）、每段步数/时长（steps / durations_ps / stages）均可修改，不必与示意图一致；"
     "必须仔细设置参数：协议校验温度首尾连接、时间/步数连续、每段 steps×timestep=duration；"
     "每段直接以上一段最终原子位置/晶胞/速度作为初态（不重置速度），并在运行中逐一校验连续性。"
     "输入可指定工作区内结构文件 input；省略 input 时自动保存当前活动文档到工作区 amorphous_run/<名称>_<时间>/POSCAR。"

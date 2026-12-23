@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 import tempfile
 import unittest
@@ -1168,7 +1169,7 @@ class TestSpecialistAgents(unittest.TestCase):
     def test_plan_mode_guard_and_workflow(self):
         from app.agent import prompts, specialist_tools, tools
 
-        self.assertEqual(len(tools.TOOLS), 66)
+        self.assertEqual(len(tools.TOOLS), 67)
         # 计算 / 后处理 / 报告 / 知识库 / 语音相关工具已移除，仅保留建模与审查工具
         for removed in ("chgnet_check", "chgnet_freq", "chgnet_neb", "chgnet_wait_job",
                         "plot_energy_profile", "export_structure_image", "generate_research_report",
@@ -1179,7 +1180,7 @@ class TestSpecialistAgents(unittest.TestCase):
                      "build_calculation_paths", "create_directories", "mp_search", "mp_import_cif", "present_workflow",
                      "cod_search", "cod_import_cif", "local_structure_library_info", "local_structure_search",
                      "local_structure_import", "convert_structure", "chgnet_relax", "chgnet_bulk",
-                     "chgnet_single_point", "plan_amorphous_protocol", "build_amorphous_structure"):
+                     "chgnet_single_point", "plan_amorphous_protocol", "build_amorphous_structure", "calculate_rdf"):
             self.assertIn(name, tools.TOOLS, name)
         # 统一主控智能体：执行模式可用全部工具；计划模式仅只读 + 流程图
         self.assertIsNone(specialist_tools.allowed_tools_for("orchestrator", "execute"))
@@ -1190,7 +1191,8 @@ class TestSpecialistAgents(unittest.TestCase):
         self.assertIn("present_workflow", plan_allowed)
         self.assertIn("mp_search", plan_allowed)
         for ro in ("audit_model", "inspect_slab", "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures",
-                   "cod_search", "local_structure_library_info", "local_structure_search", "plan_amorphous_protocol"):
+                   "cod_search", "local_structure_library_info", "local_structure_search", "plan_amorphous_protocol",
+                   "calculate_rdf"):
             self.assertIn(ro, plan_allowed, ro)
         for rw in ("cleave_surface", "add_adsorbate", "save_structure", "wrap_atoms", "strip_adsorbates",
                    "create_directory", "create_directories", "build_calculation_paths", "mp_import_cif",
@@ -1211,7 +1213,7 @@ class TestSpecialistAgents(unittest.TestCase):
                       "build_calculation_paths", "present_workflow", "路径智能体", "吸附体系硬性约束",
                       "cod_search", "cod_import_cif", "local_structure_search", "convert_structure",
                       "chgnet_relax", "chgnet_bulk", "chgnet_single_point", "plan_amorphous_protocol",
-                      "build_amorphous_structure", "五段首尾连接", "Preparation", "Melting", "Quenching", "Equilibration"):
+                      "build_amorphous_structure", "calculate_rdf", "五段首尾连接", "Preparation", "Melting", "Quenching", "Equilibration"):
             self.assertIn(token, sys_prompt, token)
         for removed in ("plot_energy_profile", "generate_research_report", "export_structure_image",
                         "kb_search", "能量台阶图", "写报告子智能体"):
@@ -1222,6 +1224,7 @@ class TestSpecialistAgents(unittest.TestCase):
             self.assertNotIn(removed, prompts.CONFIRMED_PLAN_INSTRUCTION, removed)
         self.assertIn("cod_search", prompts.PLAN_MODE_INSTRUCTION)
         self.assertIn("plan_amorphous_protocol", prompts.PLAN_MODE_INSTRUCTION)
+        self.assertIn("calculate_rdf", prompts.PLAN_MODE_INSTRUCTION)
         self.assertIn("PLAN MODE", prompts.PLAN_MODE_INSTRUCTION)
         self.assertIn("present_workflow", prompts.PLAN_MODE_INSTRUCTION)
         # 设置中的智能体列表：仅保留建模相关的 5 个
@@ -1994,13 +1997,16 @@ class TestV21Features(unittest.TestCase):
             self.assertAlmostEqual(proto["segments"][-1]["end_temperature"], stages[-1]["end_temperature"])
         # 参数错误：时长数量不对 / 熔化温度过低 / timestep 越界 / 不可整除 / 外部协议被篡改
         for kw in (dict(preset="custom", durations_ps=[1, 2, 3, 4]),
-                   dict(preset="standard", melting_temperature=600),
                    dict(preset="standard", timestep_fs=5.0),
                    dict(preset="standard", low_temperature=1500, melting_temperature=300),
                    dict(preset="standard", ramp_chunks=0),
                    dict(preset="custom", durations_ps=[0, 1, 1, 1, 1])):
             with self.assertRaises(Exception, msg=str(kw)):
                 amorphous.build_protocol(**kw)
+        # 熔化温度偏低（600 K）不再硬性拒绝，而是给出语义警告（温度参数可自由修改）
+        low_melt = amorphous.build_protocol(preset="standard", melting_temperature=600)
+        low_melt_val = amorphous.validate_protocol(low_melt)
+        self.assertTrue(any("800" in w for w in low_melt_val["warnings"]), low_melt_val["warnings"])
         bad_gap = json.loads(json.dumps(std))
         bad_gap["stages"][1]["end_temperature"] = 1400.0  # Melting 结束 1400 与 plateau 起始 1500 不连续
         with self.assertRaisesRegex(ValueError, "首尾连接"):
@@ -2021,8 +2027,11 @@ class TestV21Features(unittest.TestCase):
             self.assertIn("Preparation", plan["message"])
             self.assertIn("Melting (plateau)", plan["message"])
             self.assertEqual(plan["data"]["protocol"]["total_steps"], 2600)
-            bad = tools.execute_tool(ctrl, "plan_amorphous_protocol", {"preset": "standard", "melting_temperature": 500})
+            bad = tools.execute_tool(ctrl, "plan_amorphous_protocol", {"preset": "standard", "melting_temperature": 200})
             self.assertFalse(bad["ok"])
+            warn_low = tools.execute_tool(ctrl, "plan_amorphous_protocol", {"preset": "standard", "melting_temperature": 600})
+            self.assertTrue(warn_low["ok"], warn_low)
+            self.assertTrue(any("800" in w for w in warn_low["data"]["validation"]["warnings"]))
             ctrl.new_document(cu_bulk(), "Cu bulk", meta={}, dirty=False)
             dry = tools.execute_tool(ctrl, "build_amorphous_structure", {
                 "preset": "custom", "durations_ps": [0.002, 0.004, 0.002, 0.004, 0.002],
@@ -2114,6 +2123,159 @@ class TestV21Features(unittest.TestCase):
             end1 = float((work / "a_end.txt").read_text())
             start2 = float((work / "b_start.txt").read_text())
             self.assertGreaterEqual(start2 + 0.005, end1)  # 第二任务在第一个结束后才启动
+
+    def test_amorphous_protocol_custom_parameters(self):
+        from app.agent import tools
+        from app.core import amorphous
+
+        # 1) 自定义 5 段阶段（温度/步数/步长均不同于示意图，且相邻段温度首尾连接）
+        stages = [
+            {"name": "preparation", "start_temperature": 400, "end_temperature": 400, "steps": 20},
+            {"name": "melting", "start_temperature": 400, "end_temperature": 1200, "steps": 60, "ramp_chunks": 3},
+            {"name": "melting_plateau", "start_temperature": 1200, "end_temperature": 1200, "steps": 40},
+            {"name": "quenching", "start_temperature": 1200, "end_temperature": 500, "steps": 60, "ramp_chunks": 3},
+            {"name": "equilibration", "start_temperature": 500, "end_temperature": 500, "steps": 50},
+        ]
+        proto = amorphous.build_protocol(stages=stages, timestep_fs=0.5)
+        self.assertEqual(proto["total_steps"], 230)
+        self.assertAlmostEqual(proto["total_duration_ps"], 0.115, places=6)
+        self.assertEqual(proto["timestep_fs"], 0.5)
+        self.assertEqual([st["start_temperature"] for st in proto["stages"]], [400, 400, 1200, 1200, 500])
+        self.assertEqual([st["end_temperature"] for st in proto["stages"]], [400, 1200, 1200, 500, 500])
+        self.assertEqual([st["duration_ps"] for st in proto["stages"]], [0.01, 0.03, 0.02, 0.03, 0.025])
+        self.assertTrue(amorphous.validate_protocol(proto)["valid"])
+        # 斜坡子段温度/时间/步数首尾连接且步数守恒
+        for a, b in zip(proto["segments"], proto["segments"][1:]):
+            self.assertAlmostEqual(a["end_temperature"], b["start_temperature"], places=6)
+            self.assertAlmostEqual(a["end_time_ps"], b["start_time_ps"], places=6)
+            self.assertEqual(a["end_step"] + 1, b["start_step"])
+        self.assertEqual(sum(seg["steps"] for seg in proto["segments"]), 230)
+        # 2) 用温度节点 + 统一步长 + 每段步数列表自定义
+        proto2 = amorphous.build_protocol(
+            preparation_temperature=350, melting_temperature=1100, equilibration_temperature=250,
+            timestep_fs=0.5, steps=[10, 20, 10, 20, 10], ramp_chunks=4,
+        )
+        self.assertEqual(proto2["total_steps"], 70)
+        self.assertAlmostEqual(proto2["total_duration_ps"], 0.035, places=6)
+        self.assertEqual(proto2["timestep_fs"], 0.5)
+        self.assertEqual([st["start_temperature"] for st in proto2["stages"]], [350, 350, 1100, 1100, 250])
+        self.assertEqual([st["end_temperature"] for st in proto2["stages"]], [350, 1100, 1100, 250, 250])
+        self.assertEqual([st["steps"] for st in proto2["stages"]], [10, 20, 10, 20, 10])
+        # 3) durations_ps 与自定义 timestep 组合
+        proto3 = amorphous.build_protocol(
+            preset="custom", durations_ps=[0.002, 0.003, 0.002, 0.003, 0.002], timestep_fs=0.5,
+            low_temperature=200, melting_temperature=900, ramp_chunks=2,
+        )
+        self.assertEqual(proto3["total_steps"], 24)
+        self.assertAlmostEqual(proto3["total_duration_ps"], 0.012, places=6)
+        # 4) 自定义 stages 未首尾连接 → 报错
+        bad = [dict(x) for x in stages]
+        bad[2]["start_temperature"], bad[2]["end_temperature"] = 1100, 1100  # 与 Melting 结束 1200 不连续
+        with self.assertRaisesRegex(ValueError, "首尾连接"):
+            amorphous.build_protocol(stages=bad, timestep_fs=0.5)
+        # 5) 统一 timestep 校验：逐段不同步长拒绝；steps 与 durations_ps 不一致拒绝
+        diff_dt = [dict(x) for x in stages]
+        diff_dt[1]["timestep_fs"] = 1.0
+        with self.assertRaises(ValueError):
+            amorphous.build_protocol(stages=diff_dt, timestep_fs=0.5)
+        with self.assertRaises(ValueError):
+            amorphous.build_protocol(preset="custom", durations_ps=[1, 2, 3, 4, 5], steps=[10, 20, 30, 40, 50], timestep_fs=1.0)
+        # 6) 工具层：stages / steps / 自定义温度与步长均通过 plan 与 dry_run 生效
+        with tempfile.TemporaryDirectory(prefix="cb_am_custom_") as td:
+            ctrl = self._Dummy(td)
+            plan = tools.execute_tool(ctrl, "plan_amorphous_protocol", {
+                "steps": [10, 20, 10, 20, 10], "preparation_temperature": 350, "melting_temperature": 1100,
+                "equilibration_temperature": 250, "timestep_fs": 0.5,
+            })
+            self.assertTrue(plan["ok"], plan)
+            self.assertEqual(plan["data"]["protocol"]["total_steps"], 70)
+            self.assertEqual(plan["data"]["protocol"]["timestep_fs"], 0.5)
+            self.assertEqual(plan["data"]["validation"]["temperature_path"][0], 350.0)
+            plan_stages = tools.execute_tool(ctrl, "plan_amorphous_protocol", {"stages": stages, "timestep_fs": 0.5})
+            self.assertTrue(plan_stages["ok"], plan_stages)
+            self.assertEqual(plan_stages["data"]["protocol"]["total_steps"], 230)
+            ctrl.new_document(cu_bulk(), "Cu bulk", meta={}, dirty=False)
+            dry = tools.execute_tool(ctrl, "build_amorphous_structure", {"stages": stages, "timestep_fs": 0.5, "dry_run": True})
+            self.assertTrue(dry["ok"], dry)
+            self.assertEqual(dry["data"]["protocol"]["total_steps"], 230)
+            bad_tool = tools.execute_tool(ctrl, "plan_amorphous_protocol", {"stages": bad, "timestep_fs": 0.5})
+            self.assertFalse(bad_tool["ok"])
+
+    def test_rdf_cubic_and_non_cubic_periodic(self):
+        from app.agent import tools
+        from app.core import rdf
+
+        cu = bulk("Cu", "fcc", a=3.615).repeat((2, 2, 2))
+        res = rdf.compute_rdf(cu, r_max=6.0, dr=0.05)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["n_atoms"], len(cu))
+        self.assertAlmostEqual(res["metrics"]["first_peak_r"], 3.615 / math.sqrt(2), delta=0.06)
+        self.assertAlmostEqual(res["metrics"]["coordination_number_first_shell"], 12.0, delta=0.05)
+        # 非立方/三斜晶胞：对同一周期结构施加整数幺模矩阵变换（保持物理结构不变但晶胞为非正交三斜）
+        M = np.array([[1, 1, 0], [0, 1, 0], [0, 0, 1]], dtype=float)
+        cell = np.asarray(cu.cell.array, dtype=float)
+        frac = cu.get_scaled_positions(wrap=True)
+        new_cell = M @ cell
+        new_frac = frac @ np.linalg.inv(M)
+        new_frac -= np.floor(new_frac)
+        sheared = cu.copy()
+        sheared.set_cell(new_cell)
+        sheared.set_scaled_positions(new_frac)
+        sheared.set_pbc(True)
+        lat = structure.lattice_parameters(sheared)
+        self.assertLess(lat["gamma"], 89.0)  # 非正交（非立方）晶胞
+        res_tri = rdf.compute_rdf(sheared, r_max=6.0, dr=0.05)
+        self.assertTrue(np.allclose(res["g_r"], res_tri["g_r"], atol=1e-4))
+        self.assertTrue(np.allclose(res["coordination"], res_tri["coordination"], atol=1e-4))
+        self.assertAlmostEqual(res_tri["metrics"]["coordination_number_first_shell"], 12.0, delta=0.05)
+        # 六方非立方晶胞（hcp Ti）也可正常计算
+        ti = bulk("Ti", "hcp", a=2.95, c=4.68).repeat((2, 2, 2))
+        res_hex = rdf.compute_rdf(ti, r_max=5.0, dr=0.05)
+        self.assertTrue(res_hex["ok"])
+        self.assertGreater(res_hex["metrics"]["max_g"], 2.0)
+        # 偏 RDF：Cu-Cu 与 Cu-O
+        res_p = rdf.compute_rdf(cu, r_max=5.0, dr=0.05, pairs="Cu-Cu")
+        self.assertIn("Cu-Cu", res_p["partials"])
+        self.assertAlmostEqual(res_p["partials"]["Cu-Cu"]["metrics"]["coordination_number_first_shell"], 12.0, delta=0.05)
+        # 非周期/无晶胞报错
+        from ase import Atoms as _Atoms
+
+        with self.assertRaises(ValueError):
+            rdf.compute_rdf(_Atoms("Cu2", positions=[[0, 0, 0], [2.5, 0, 0]]))
+        with self.assertRaises(ValueError):
+            rdf.compute_rdf(cu, r_max=0.1)
+        with self.assertRaises(ValueError):
+            rdf.compute_rdf(cu, r_max=5.0, pairs="Cu-Fe")
+        # 工具层 + CSV/PNG 输出 + 计划模式只读放行
+        with tempfile.TemporaryDirectory(prefix="cb_rdf_") as td:
+            ws = Path(td)
+            ctrl = self._Dummy(ws)
+            ctrl.new_document(cu, "Cu fcc", meta={}, dirty=False)
+            r = tools.execute_tool(ctrl, "calculate_rdf", {"rmax": 5.0, "dr": 0.05, "pairs": "Cu-Cu"})
+            self.assertTrue(r["ok"], r)
+            self.assertIn("第一峰", r["message"])
+            self.assertIn("周期性边界条件", r["message"])
+            self.assertIn("Cu-Cu", r["message"])
+            csv_path = Path(r["data"]["csv_path"])
+            self.assertTrue(csv_path.is_file())
+            self.assertTrue(str(r["data"]["relative_csv_path"]).startswith("rdf/"))
+            self.assertTrue(r["data"]["r"])
+            self.assertEqual(len(r["data"]["r"]), len(r["data"]["g_r"]))
+            self.assertIn("Cu-Cu", r["data"]["partials"])
+            if r["data"].get("image_path"):
+                self.assertTrue(Path(r["data"]["image_path"]).is_file())
+                self.assertTrue(str(r["data"].get("image_data_url") or "").startswith("data:image/png;base64,"))
+                # 工具结果给 LLM 的文本不包含 base64
+                self.assertNotIn("base64", tools.tool_result_for_llm(r).split("[data]")[0])
+            # 输入文件路径模式 + 自定义输出路径
+            from app.core.io import write_structure
+
+            write_structure(cu, ws / "POSCAR", comment="Cu")
+            r2 = tools.execute_tool(ctrl, "calculate_rdf", {"input": "POSCAR", "rmax": 4.0, "output": "analysis/cu_rdf", "plot": False})
+            self.assertTrue(r2["ok"], r2)
+            self.assertTrue((ws / "analysis" / "cu_rdf.csv").is_file())
+            self.assertEqual(r2["data"].get("image_path"), "")
+            self.assertFalse(tools.execute_tool(ctrl, "calculate_rdf", {"input": "missing.poscar"})["ok"])
 
     def test_run_bat_uses_crlf_and_launchers_ok(self):
         root = Path(__file__).resolve().parent.parent

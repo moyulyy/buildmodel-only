@@ -99,8 +99,8 @@ AGENT_SPECS: dict[str, dict[str, Any]] = {
         "temperature": 0.2,
         "max_tokens": 8192,
         "max_tool_rounds": 30,
-        "tools": "plan_amorphous_protocol / build_amorphous_structure / chgnet_relax / chgnet_bulk / chgnet_single_point / inspect_slab / audit_model / open_structure / compare_structures",
-        "prompt_note": "参考非晶形成动力学与热力学：高温下原子动能高、相互作用相对较弱、体系高度无序；快速冷却时原子来不及按晶格有序排列，无序状态被迅速冻结形成非晶。按示意图 5 段首尾连接协议仔细设置参数：Preparation 低温恒温、Melting 线性升温至熔化温度（高于熔点，默认 1500 K 需按材料调整）、Melting plateau 高温平台使晶格记忆充分熔化、Quenching 线性降温淬火（速率越快越易玻璃化）、Equilibration 低温平衡；相邻段必须温度首尾连接（前段结束温度=后段起始温度）且每段直接以上一段最终原子位置/晶胞/速度（momenta）为初态不重置；时间轴/步数连续累计，每段 steps×timestep=duration，timestep 对含 H 体系建议 ≤1 fs；先用 plan_amorphous_protocol 校验参数并向用户说明总时长/总步数与耗时（可用 preset=quick 测试，image 为 260 ps 完整示意时间轴，standard 为 26 ps 比例缩放版）；build_amorphous_structure 支持 dry_run 规划；完成后 open_structure 打开 CONTCAR_amorphous 并审查，必要时报告能量/温度/连续性校验结果。",
+        "tools": "plan_amorphous_protocol / build_amorphous_structure / calculate_rdf / chgnet_relax / chgnet_bulk / chgnet_single_point / inspect_slab / audit_model / open_structure / compare_structures",
+        "prompt_note": "参考非晶形成动力学与热力学：高温下原子动能高、相互作用相对较弱、体系高度无序；快速冷却时原子来不及按晶格有序排列，无序状态被迅速冻结形成非晶。五段首尾连接协议（Preparation → Melting → Melting plateau → Quenching → Equilibration）是模板而非固定参数：温度、步长（timestep_fs）、每段步数/时长（steps / durations_ps / stages）、ramp_chunks 都可按材料与算力修改，不要求与示意图一致；相邻段必须温度首尾连接（前段结束温度=后段起始温度）且每段直接以上一段最终原子位置/晶胞/速度（momenta）为初态不重置；时间轴/步数连续累计，统一 timestep 下每段 steps×timestep=duration，含 H 体系建议 ≤1 fs；先用 plan_amorphous_protocol 校验参数并向用户说明总时长/总步数与耗时（preset 仅参考基线；可用 stages 逐段自定义或 steps 直接指定各段步数）；build_amorphous_structure 支持 dry_run；AIMD 完成后用 calculate_rdf 计算径向分布函数评估非晶状态（支持立方/非立方任意周期晶胞 PBC，可算总 RDF 与偏 RDF，报告第一峰/第一谷/第一壳层配位数/长程尾部 g(r) 与诊断提示），并 open_structure 打开 CONTCAR_amorphous、audit_model/compare_structures 检查。",
     },
 }
 

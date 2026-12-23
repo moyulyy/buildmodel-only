@@ -19,7 +19,7 @@ from ..core import mp_cif
 READ_ONLY_TOOLS: set[str] = {
     "get_structure_info", "list_docs", "list_atoms", "find_adsorption_sites", "list_surface_terminations",
     "list_molecules", "suggest_reduced_matrix", "audit_model", "capture_viewer_screenshot",
-    "inspect_slab", "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures",
+    "inspect_slab", "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures", "calculate_rdf",
     "present_workflow", "mp_library_info", "mp_search", "get_directory_tree", "check_path_exists",
     # 新增只读能力：COD 在线检索、本地补充结构库检索/概况、非晶协议规划与校验
     "cod_search", "local_structure_library_info", "local_structure_search", "plan_amorphous_protocol",

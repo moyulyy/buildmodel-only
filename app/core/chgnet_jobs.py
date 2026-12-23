@@ -221,6 +221,11 @@ class ChgnetJobManager:
                 log_file.close()
             except Exception:
                 pass
+            try:
+                if proc.stdout is not None:
+                    proc.stdout.close()
+            except Exception:
+                pass
         with self._lock:
             job.returncode = returncode
             job.ended_at = time.time()

@@ -13,3 +13,6 @@ httpx>=0.24           # OpenAI 兼容 LLM 接口与 COD 在线检索
 #                        pip install chgnet
 # chgnet>=0.4
 # torch>=2.0
+#
+# ---- 可选：RDF 曲线图 PNG（未安装时 calculate_rdf 仍输出 CSV 与数值结果）----
+# matplotlib>=3.7

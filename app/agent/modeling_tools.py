@@ -4,12 +4,17 @@
 """
 from __future__ import annotations
 
+import base64
+import csv
+import re
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from .tools import _bool, _float, _indices, _int, _s, fail, ok, tool
-from ..core import modeling, ops, structure
+from ..core import format_convert, modeling, ops, rdf, structure
 from ..core.io import full_formula, read_structure
 
 
@@ -418,3 +423,211 @@ def t_strip_adsorbates(controller, args):
             pass
     label = "、".join(dict.fromkeys(names)) or "吸附物"
     return ok(f"已移除吸附物 {label}（共 {len(ordered)} 个原子），剩余 {len(out)} 个基底原子。", removed_atoms=len(ordered), remaining=len(out), adsorbates=list(dict.fromkeys(names)))
+
+
+# --------------------------------------------------------------------------- #
+# 径向分布函数 RDF（评估非晶/无序状态；支持任意周期晶胞）
+# --------------------------------------------------------------------------- #
+def _rdf_workspace(controller) -> Path:
+    ws = Path(getattr(controller, "workspace_dir", Path.cwd())).expanduser()
+    if not ws.is_absolute():
+        ws = Path.cwd() / ws
+    ws.mkdir(parents=True, exist_ok=True)
+    return ws.resolve()
+
+
+@tool(
+    "calculate_rdf",
+    "计算径向分布函数 g(r) 与配位数（只读结构分析，输出 CSV 与可选曲线图 PNG），用于评估非晶/无序结构状态。"
+    "三维周期性边界条件对**立方晶胞与非立方晶胞（正交、六方、单斜、三斜等任意晶胞）均适用**："
+    "按晶胞矢量进行周期性平移近邻枚举（不只依赖最小镜像近似），适合非立方格子/大截断半径。"
+    "支持总 RDF 与偏 RDF（按元素对，如 pairs='Cu-O'、['Cu-Cu','Cu-O'] 或 partial=true 输出全部元素对）；"
+    "返回第一峰位置/高度、第一谷位置、第一壳层配位数、长程尾部 g(r) 均值/标准差与无序/晶态诊断提示，并保存 CSV/PNG。"
+    "input 可为工作区内结构文件（如非晶 CONTCAR_amorphous）；省略则分析当前活动文档（可用 doc 指定其它已打开文档）。",
+    {
+        "type": "object",
+        "properties": {
+            "input": {"type": "string", "description": "可选：工作区内结构文件路径（如 task-files/.../CONTCAR_amorphous 或 POSCAR/CIF/XSD/CAR/XYZ 等）"},
+            "doc": {"type": "string", "description": "可选：已打开文档序号（1-based）或标题前缀；省略且无 input 时使用当前活动文档"},
+            "rmax": {"type": "number", "description": "截断半径 r_max（Å，0.5–60），默认 8.0"},
+            "dr": {"type": "number", "description": "直方图 bin 宽度 dr（Å，0.005–1.0），默认 0.05"},
+            "pairs": {"type": "string", "description": "可选：偏 RDF 元素对，如 'Cu-O'、'Cu-Cu,Cu-O' 或 'all'（列出全部元素对的偏 RDF）"},
+            "partial": {"type": "boolean", "description": "为 true 且未给 pairs 时计算全部不重复元素对的偏 RDF，默认 false"},
+            "output": {"type": "string", "description": "可选：输出基准路径（相对工作区，可省略扩展名；默认 rdf/rdf_<名称>_<时间>.csv 与同名 .png）"},
+            "plot": {"type": "boolean", "description": "是否用 matplotlib 绘制 RDF 曲线 PNG（默认 true；无 matplotlib 时自动跳过）"},
+        },
+    },
+)
+def t_calculate_rdf(controller, args):
+    try:
+        raw_input = _s(args, "input", "")
+        if raw_input not in (None, ""):
+            ws = _rdf_workspace(controller)
+            text = str(raw_input).strip().strip('"').strip("'")
+            path = Path(text).expanduser()
+            if not path.is_absolute():
+                path = ws / path
+            path = path.resolve()
+            try:
+                path.relative_to(ws)
+            except ValueError as exc:
+                raise ValueError(f"输入结构文件必须位于当前工作区内：{path}") from exc
+            if not path.is_file():
+                raise FileNotFoundError(f"输入结构文件不存在：{path}")
+            atoms, meta = format_convert.read_structure_any(path)
+            label = str(path.name)
+            base_name = path.stem or "structure"
+            source_desc = f"文件 `{path.relative_to(ws).as_posix()}`（格式 {meta.get('format')}）"
+        else:
+            doc = _resolve_doc(controller, _s(args, "doc"))
+            atoms = doc.atoms
+            label = str(getattr(doc, "title", "") or "当前文档")
+            base_name = re.sub(r'[\\/:*?"<>|\s]+', "_", label).strip("_")[:40] or "structure"
+            source_desc = f"文档「{label}」"
+        r_max = float(_float(args, "rmax", 8.0))
+        dr = float(_float(args, "dr", 0.05))
+        pairs = args.get("pairs")
+        pairs = None if pairs in (None, "") else pairs
+        partial = _bool(args, "partial", False)
+        res = rdf.compute_rdf(atoms, r_max=r_max, dr=dr, pairs=pairs, partial=partial)
+    except Exception as exc:  # noqa: BLE001
+        return fail(f"RDF 计算失败：{exc}")
+
+    ws = _rdf_workspace(controller)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    raw_output = str(_s(args, "output", "") or "").strip().strip('"').strip("'")
+    if raw_output:
+        base = Path(raw_output).expanduser()
+        if not base.is_absolute():
+            base = ws / base
+        if base.suffix.lower() in (".csv", ".png"):
+            base = base.with_suffix("")
+        elif raw_output.endswith(("/", "\\")) or base.is_dir():
+            base = base / f"rdf_{base_name}_{stamp}"
+        else:
+            # 无扩展名视为输出基准前缀：<output>.csv / <output>.png
+            pass
+        base = base.resolve()
+        try:
+            base.relative_to(ws)
+        except ValueError as exc:
+            raise ValueError(f"RDF 输出路径必须位于当前工作区内：{base}") from exc
+    else:
+        base = (ws / "rdf" / f"rdf_{base_name}_{stamp}").resolve()
+    csv_path = base.with_suffix(".csv")
+    png_path = base.with_suffix(".png")
+    lines: list[str] = []
+    try:
+        csv_path.parent.mkdir(parents=True, exist_ok=True)
+        partial_keys = list(res.get("partials", {}).keys())
+        with open(csv_path, "w", encoding="utf-8", newline="") as f:
+            writer = csv.writer(f)
+            header = ["r_A", "g_total", "coord_total"]
+            for key in partial_keys:
+                header += [f"g_{key}", f"coord_{key}"]
+            writer.writerow(header)
+            for i, r_val in enumerate(res["r"]):
+                row = [f"{r_val:.6f}", f"{res['g_r'][i]:.6f}", f"{res['coordination'][i]:.6f}"]
+                for key in partial_keys:
+                    p = res["partials"][key]
+                    row += [f"{p['g_r'][i]:.6f}", f"{p['coordination'][i]:.6f}"]
+                writer.writerow(row)
+    except Exception as exc:  # noqa: BLE001
+        return fail(f"RDF 计算完成但写出 CSV 失败：{exc}")
+
+    image_data: dict[str, Any] = {}
+    plot_notes: list[str] = []
+    if _bool(args, "plot", True):
+        try:
+            import matplotlib  # noqa: PLC0415
+
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt  # noqa: PLC0415
+
+            fig, ax = plt.subplots(figsize=(7.2, 4.4), dpi=180)
+            r_arr = np.asarray(res["r"], dtype=float)
+            ax.plot(r_arr, res["g_r"], color="#1F5A94", lw=1.8, label="Total RDF")
+            palette = ["#C8553D", "#3D8B6E", "#D08A2E", "#7A5EA7", "#4C8CBF", "#B5527A"]
+            for idx, key in enumerate(partial_keys):
+                ax.plot(r_arr, res["partials"][key]["g_r"], lw=1.25, alpha=0.9, color=palette[idx % len(palette)], label=f"g({key})")
+            ax.axhline(1.0, color="#999999", lw=0.8, ls="--", alpha=0.7)
+            ax.set_xlabel("r (Å)")
+            ax.set_ylabel("g(r)")
+            ax.set_xlim(0.0, max(1.0, float(res["r_max"])))
+            ax.set_title(f"Radial Distribution Function — {label}", fontsize=10)
+            ax.grid(alpha=0.25, lw=0.6)
+            ax.legend(frameon=False, fontsize=8)
+            fig.tight_layout()
+            png_path.parent.mkdir(parents=True, exist_ok=True)
+            fig.savefig(png_path, dpi=180)
+            plt.close(fig)
+            if png_path.is_file():
+                raw_png = png_path.read_bytes()
+                image_data = {
+                    "image_path": str(png_path),
+                    "relative_image_path": png_path.relative_to(ws).as_posix(),
+                    "image_data_url": "data:image/png;base64," + base64.b64encode(raw_png).decode("ascii"),
+                    "width": 1296, "height": 792,
+                }
+        except Exception as exc:  # noqa: BLE001
+            plot_notes.append(f"未生成曲线图（matplotlib 不可用或绘图失败：{exc}）；CSV 已保存")
+
+    m = res["metrics"]
+    cell = res["cell"]
+    is_cubic = abs(cell["a"] - cell["b"]) < 1e-2 and abs(cell["b"] - cell["c"]) < 1e-2 and all(abs(cell[k] - 90.0) < 1e-1 for k in ("alpha", "beta", "gamma"))
+    lines.append(f"## 径向分布函数 RDF — {source_desc}")
+    lines.append(
+        f"- 结构：{res['formula']}，{res['n_atoms']} 原子；体积 {cell['volume']:.3f} Å³；数密度 {res['density_atoms_per_A3']:.5f} atoms/Å³"
+    )
+    lines.append(
+        f"- 晶胞：a={cell['a']:.4f} Å，b={cell['b']:.4f} Å，c={cell['c']:.4f} Å；"
+        f"α={cell['alpha']:.2f}°，β={cell['beta']:.2f}°，γ={cell['gamma']:.2f}°（{'立方晶胞' if is_cubic else '非立方晶胞'}）"
+    )
+    lines.append(f"- 周期性边界条件：{res['method']}")
+    lines.append(f"- 计算参数：r_max={res['r_max']:g} Å，dr={res['dr']:g} Å，共 {res['n_bins']} 个 bin；近邻对数 {res['pair_count']}")
+    lines.append("")
+    lines.append("### 总 RDF 特征")
+    if m.get("first_peak_r") is not None:
+        lines.append(
+            f"- 第一峰：r = **{m['first_peak_r']:.3f} Å**，g(r) = **{m['first_peak_g']:.3f}**（峰值越宽/越低通常越无序）"
+        )
+    if m.get("first_minimum_r") is not None:
+        lines.append(
+            f"- 第一谷：r = {m['first_minimum_r']:.3f} Å（g={m.get('first_minimum_g', 0):.3f}）；"
+            f"第一壳层平均配位数 **{m.get('coordination_number_first_shell', 0):.3f}**"
+        )
+    if m.get("tail_mean_g") is not None:
+        lines.append(
+            f"- 长程尾部（r ≥ {0.8 * res['r_max']:.2f} Å）：g(r) 均值 {m['tail_mean_g']:.3f}，标准差 {m['tail_std_g']:.3f}（理想均匀/非晶应趋于 1 且波动小）"
+        )
+    if res.get("partials"):
+        lines.append("")
+        lines.append("### 偏 RDF（元素对）")
+        for key, p in res["partials"].items():
+            pm = p["metrics"]
+            peak = f"第一峰 {pm['first_peak_r']:.3f} Å / g={pm['first_peak_g']:.2f}" if pm.get("first_peak_r") is not None else "未找到明显第一峰"
+            cn = f"{pm['coordination_number_first_shell']:.3f}" if pm.get("coordination_number_first_shell") is not None else "—"
+            lines.append(f"- {key}：{peak}；第一壳层配位数 {cn}（按中心元素平均）")
+    lines.append("")
+    lines.append("### 非晶状态评估参考")
+    for item in res.get("diagnostics") or []:
+        lines.append(f"- {item}")
+    lines.append(
+        "- 判读提示：非晶/玻璃态通常表现为第一峰明显但较宽、第二峰起迅速宽化衰减、长程 g(r) → 1（尾部标准差小）；"
+        "晶态则通常出现尖锐的分裂峰（如 fcc/bcc 特征峰）并在长程保持周期性振荡。RDF 需结合密度、能量、键角/配位数与实验/衍射对照综合判断。"
+    )
+    if plot_notes:
+        for note in plot_notes:
+            lines.append(f"- ⚠ {note}")
+    lines.append(f"- 输出文件：CSV `{csv_path.relative_to(ws).as_posix()}`" + (f"；PNG `{png_path.relative_to(ws).as_posix()}`" if image_data else ""))
+    data: dict[str, Any] = {
+        **res,
+        "source": source_desc,
+        "csv_path": str(csv_path),
+        "relative_csv_path": csv_path.relative_to(ws).as_posix(),
+        "image_path": str(png_path) if image_data else "",
+        "relative_image_path": png_path.relative_to(ws).as_posix() if image_data else "",
+        "cubic_cell": is_cubic,
+    }
+    data.update(image_data)
+    return ok("\n".join(lines), **data)

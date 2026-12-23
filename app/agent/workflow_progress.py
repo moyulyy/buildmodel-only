@@ -31,6 +31,7 @@ TOOL_CATEGORY: dict[str, str | None] = {
     "convert_structure": "convert",
     "chgnet_relax": "chgnet_relax", "chgnet_bulk": "chgnet_bulk", "chgnet_single_point": "chgnet_single_point",
     "plan_amorphous_protocol": None, "build_amorphous_structure": "amorphous",
+    "calculate_rdf": "rdf",
     "get_directory_tree": "path", "create_directory": "path", "create_directories": "path",
     "build_calculation_paths": "path", "check_path_exists": "path",
     "save_structure": "save",
@@ -60,6 +61,7 @@ CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "chgnet_bulk": ("变胞", "bulk", "体相优化", "chgnet_bulk"),
     "chgnet_single_point": ("单点", "single_point", "singlepoint", "单点能", "chgnet_single_point"),
     "amorphous": ("非晶", "amorphous", "熔融", "淬火", "aimd", "五段", "非晶构建"),
+    "rdf": ("rdf", "径向分布", "g(r)", "配位数", "非晶评估", "非晶状态"),
     "path": ("路径", "目录", "create_directory", "create_directories", "build_calculation_paths", "task-files", "文件夹"),
     "save": ("保存", "save_structure", "写入", "导出", "poscar"),
     "modeling": (
@@ -86,6 +88,7 @@ TOOL_SPECIFIC_KEYWORDS: dict[str, tuple[str, ...]] = {
     "chgnet_bulk": ("变胞", "bulk", "体相优化", "优化"),
     "chgnet_single_point": ("单点", "single_point", "singlepoint", "能量"),
     "build_amorphous_structure": ("非晶", "amorphous", "熔融", "淬火", "aimd", "构建非晶"),
+    "calculate_rdf": ("rdf", "径向分布", "g(r)", "配位数", "非晶评估", "非晶状态"),
     "get_directory_tree": ("目录", "环境", "路径", "get_directory_tree"),
     "create_directory": ("目录", "路径", "create_directory", "文件夹", "mkdir"),
     "create_directories": ("目录", "路径", "批量", "create_directories", "文件夹"),
@@ -123,6 +126,7 @@ CATEGORY_AGENT_HINTS: dict[str, tuple[str, ...]] = {
     "chgnet_bulk": ("chgnet", "变胞", "优化", "计算"),
     "chgnet_single_point": ("chgnet", "单点", "计算"),
     "amorphous": ("非晶", "amorphous", "aimd", "计算"),
+    "rdf": ("非晶", "amorphous", "rdf", "分析", "模型审查"),
     "path": ("路径", "path"),
     "save": ("路径", "path", "保存"),
     "modeling": ("建模", "表面建模", "建模工具"),
@@ -294,6 +298,8 @@ class WorkflowProgressTracker:
             if "chgnet" in agent and cat not in ("chgnet_relax", "chgnet_bulk", "chgnet_single_point"):
                 return 0
         if cat == "amorphous" and explicit == 0 and agent and not any(k in agent for k in ("非晶", "amorphous", "aimd")):
+            return 0
+        if cat == "rdf" and explicit == 0 and agent and not any(h in agent for h in CATEGORY_AGENT_HINTS.get("rdf", ())):
             return 0
         if cat in ("chgnet_relax", "chgnet_bulk", "chgnet_single_point") and explicit == 0 and agent and "chgnet" not in agent:
             # 放宽：步骤 agent 为计算/主控/建模也可匹配（避免用户流程未写 CHGNet 泳道）

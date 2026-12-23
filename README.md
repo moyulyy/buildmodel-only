@@ -1,12 +1,20 @@
 # 建模助手（Catalyst Builder Agent）
 
-> **当前版本：v2.1.0**（2026-12-23）｜专注表面催化结构建模、模型审查与数据/格式/CHGNet/非晶构建的本地 PySide6 + 3Dmol 桌面应用，无 Web 服务器，配置仅保存在本机 `config.ini`。
+> **当前版本：v2.2.0**（2026-12-23）｜专注表面催化结构建模、模型审查与数据/格式/CHGNet/非晶构建的本地 PySide6 + 3Dmol 桌面应用，无 Web 服务器，配置仅保存在本机 `config.ini`。
 >
-> 仓库：<https://github.com/moyulyy/buildmodel-only> ｜ 发布：[v2.1.0](https://github.com/moyulyy/buildmodel-only/releases/tag/v2.1.0)
+> 仓库：<https://github.com/moyulyy/buildmodel-only> ｜ 发布：[v2.2.0](https://github.com/moyulyy/buildmodel-only/releases/tag/v2.2.0)
 
 建模助手是面向计算化学 / 表面催化建模的**本地桌面智能体**：Python + PySide6 原生窗口 + 内嵌 3Dmol 3D 视图（`QWebEngineView` + `QWebChannel` 进程内桥接，**不启动任何 Web 服务器**）。左侧「文件 / 会话」分段面板、中间 3D 结构视图、右侧「智能体」消息流对话；既可用中文自然语言驱动 LLM 智能体自动调用工具，也可用顶部菜单栏「构建 / 编辑」图形对话框逐步操作，还内置**离线命令模式**。
 
-**功能范围**：建模与审查（切晶面 / 超胞 / 晶格 / 吸附 / 原子编辑 / 异质结 / NEB 插点 / 水盒子 / 分子生成 / 模型审查 / 几何测量 / 成键分析 / 对称性 / 结构对比 / 计算路径）＋ **COD 在线 CIF 检索**（补充 MP 库找不到的 CIF）＋ **本地补充结构库**（`data/CoRE-COFs_1242-v7.0`、`data/Crystal_structures-master`）＋ **结构格式互转**（CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB）＋ **三个 CHGNet 计算器工具**（固定晶胞弛豫 `chgnet_relax`、变胞体相优化 `chgnet_bulk`、单点能 `chgnet_single_point`，默认弛豫力收敛 `fmax=0.05 eV/Å`，内置运行器不引用外部路径）＋ **非晶结构构建智能体**（五段首尾连接熔融-淬火 CHGNet AIMD 协议）。不包含振动频率/ZPE-TS、NEB 能垒、能量台阶图、结构出图、写报告、知识库与语音输入。
+**功能范围**：建模与审查（切晶面 / 超胞 / 晶格 / 吸附 / 原子编辑 / 异质结 / NEB 插点 / 水盒子 / 分子生成 / 模型审查 / 几何测量 / 成键分析 / 对称性 / 结构对比 / 计算路径）＋ **COD 在线 CIF 检索**（补充 MP 库找不到的 CIF）＋ **本地补充结构库**（`data/CoRE-COFs_1242-v7.0`、`data/Crystal_structures-master`）＋ **结构格式互转**（CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB）＋ **三个 CHGNet 计算器工具**（固定晶胞弛豫 `chgnet_relax`、变胞体相优化 `chgnet_bulk`、单点能 `chgnet_single_point`，默认弛豫力收敛 `fmax=0.05 eV/Å`，内置运行器不引用外部路径）＋ **非晶结构构建智能体**（五段首尾连接熔融-淬火 CHGNet AIMD 协议，温度/步长/步数等参数均可自由修改）＋ **RDF 径向分布函数工具**（支持立方/非立方任意周期晶胞 PBC，用于评估非晶状态）。不包含振动频率/ZPE-TS、NEB 能垒、能量台阶图、结构出图、写报告、知识库与语音输入。
+
+---
+
+## v2.2.0 主要更新
+
+- **非晶协议参数完全可自定义**：五段首尾连接协议不再固定为示意图数值——温度（`preparation_temperature` / `low_temperature`、`melting_temperature`、`equilibration_temperature`，或用 `stages` 逐段给起止温度）、步长（`timestep_fs`，0.25–2.0 fs）、每段步数/时长（`steps` 或 `durations_ps` / `stages`）、斜坡子段数（`ramp_chunks`）均可按材料与算力自由修改；`standard` / `image` / `quick` 仅作参考预设；校验仍强制五段顺序、相邻段温度首尾连接、时间/步数连续累计、统一 timestep 下 `steps×timestep=duration`、斜坡子段守恒，并将偏离常规流程的情况（如熔化温度 <800 K、非对称循环）作为 warning 返回而非硬编码锁定。
+- **新增 RDF 工具 `calculate_rdf`**：计算径向分布函数 g(r) 与配位数，用于评估非晶/无序状态；支持**立方晶胞与非立方晶胞（正交/六方/单斜/三斜等任意晶胞）的三维周期性边界条件**（ASE neighbor_list 按晶胞矢量平移枚举近邻，不只最小镜像近似）；支持总 RDF 与偏 RDF（元素对 `Cu-O`/`Cu-Cu`/`all`）；返回第一峰/第一谷、第一壳层配位数、长程尾部 g(r) 均值/标准差、非晶/晶态诊断提示，并输出 CSV 与曲线图 PNG（可作为多模态图像附加给模型）；已加入计划模式只读工具集合与 `amorphous` 智能体工具。
+- 测试增至 56 项（新增自定义五段协议参数/步数/步长/温度组合、立方与非立方三斜/六方晶胞 RDF、偏 RDF、CSV/PNG 输出等测试）。
 
 ---
 
@@ -18,7 +26,7 @@
 - **三个 CHGNet 计算器工具**（集成进项目，不引用外部路径）：`chgnet_relax`（固定晶胞弛豫，保留固定原子，默认 `fmax=0.05`）、`chgnet_bulk`（变胞体相优化，默认 `fmax=0.05`）、`chgnet_single_point`（固定结构单点能/最大力/RMS 力/应力）；内置 `app/core/chgnet_opt_runner.py` 与严格串行后台队列 `app/core/chgnet_jobs.py`，对话中自动异步等待。
 - **非晶构建智能体**：参考五段首尾连接熔融-淬火 AIMD 示意（Preparation → Melting → Melting plateau → Quenching → Equilibration），新增 `plan_amorphous_protocol` 与 `build_amorphous_structure` 工具及 `amorphous` 智能体配置；内置 `app/core/amorphous.py`（参数严格校验、温度/时间/步数首尾连接、斜坡子段拆分）与 `app/core/chgnet_aimd_runner.py`（段间复用最终原子位置/晶胞/速度并逐段校验连续性）。
 - **修复 `run.bat` 打不开的 bug**：批处理文件原为 LF-only 行尾且 `start` 使用带尾反斜杠的 `/D "%ROOT%"`，`cmd.exe` 解析多行块时错乱；现统一为 **CRLF** 行尾并改为 `cd /d "%ROOT%"` 后 `start "建模助手" "%PY%" "%ROOT%main.py" %*`，`run_debug.bat` 同步规范为 CRLF。
-- 智能体配置增至 7 个（新增 `cod`、`amorphous`）；工具总数 66 个；测试增至 54 项。
+- 智能体配置增至 7 个（新增 `cod`、`amorphous`）；工具总数 67 个；测试增至 56 项。
 
 ---
 
@@ -34,7 +42,7 @@ python main.py path\to\POSCAR      # 启动并打开指定结构
 python main.py --check             # 检查依赖与核心模块导入
 # 或双击 run.bat（无控制台窗口）；排查启动问题双击 run_debug.bat
 
-# 单元测试（54 项）
+# 单元测试（56 项）
 python -m unittest discover -s tests -v
 ```
 
@@ -104,9 +112,9 @@ python -m unittest discover -s tests -v
 
 **物理原理**（提示词与方案说明）：非晶形成基于非晶形成的动力学和热力学过程——在高温下，原子具有较高动能，运动剧烈，体系高度无序，原子间相互作用相对较弱，原子可在较大范围内自由移动和扩散；随着温度降低，原子动能减小、相互作用增强；在快速冷却过程中，由于冷却速率极快，原子来不及按规则晶格排列进行有序排列，就被快速"冻结"在无序状态，从而形成非晶结构。
 
-**五段首尾连接协议**（严格参数校验，`app/core/amorphous.py`）：
+**五段首尾连接协议模板**（参数严格校验但**数值完全可自定义**，`app/core/amorphous.py`）：
 
-| 序号 | 阶段 | 模式 | 温度 | 示意图时间轴（`preset="image"`） | 默认 `standard`（示意图 ÷10） |
+| 序号 | 阶段 | 模式 | 温度（可自定义） | 示意图参考（`preset="image"`，仅参考） | 默认 `standard` 参考（示意图 ÷10，仅参考） |
 | --- | --- | --- | --- | --- | --- |
 | 1 | Preparation | 恒温 hold | 300 K | 0 → 20 ps（20 ps） | 0 → 2 ps（2 ps） |
 | 2 | Melting | 线性升温 ramp | 300 → 1500 K | 20 → 75 ps（55 ps） | 2 → 7.5 ps（5.5 ps） |
@@ -114,17 +122,29 @@ python -m unittest discover -s tests -v
 | 4 | Quenching | 线性降温 ramp | 1500 → 300 K | 125 → 185 ps（60 ps） | 12.5 → 18.5 ps（6 ps） |
 | 5 | Equilibration | 恒温 hold | 300 K | 185 → 260 ps（75 ps） | 18.5 → 26 ps（7.5 ps） |
 
-- **参数校验**（`validate_protocol` / `build_protocol`）：必须恰好 5 个阶段且顺序/形态正确（prepare 恒温、melting 升温、plateau 恒温且等于 melting 终点、quenching 降温、equilibration 恒温且等于 quenching 终点）；**相邻阶段温度首尾连接**（前段结束温度 = 后段起始温度，误差 ≤1e-4 K）；**时间/步数连续累计**（无重叠/无空隙，每段 `steps × timestep_fs = duration_ps` 且为整数步）；升温/淬火斜面按 `ramp_chunks` 拆分为子段并线性控温，子段温度首尾连接、步数之和守恒；`timestep_fs` 限 0.25–2.0 fs（含 H 体系建议 ≤1.0 fs），`low_temperature > 0`、`melting_temperature > low_temperature` 且 ≥800 K；`max_total_steps` 默认上限 500000。
+- **参数完全可自定义（不要求与示意图一致）**：`stages` 逐段 `{start_temperature, end_temperature, steps 或 duration_ps, ramp_chunks?}`；或 `preparation_temperature`/`low_temperature`、`melting_temperature`、`equilibration_temperature` + `timestep_fs` + `steps`/`durations_ps` 五元列表。`preset` 的 `image`/`standard`/`quick` 只是参考基线。
+- **参数校验**（`validate_protocol` / `build_protocol`）：必须恰好 5 个阶段且顺序正确；**相邻阶段温度首尾连接**（前段结束温度 = 后段起始温度，误差 ≤1e-4 K）；**时间/步数连续累计**（无重叠/无空隙，统一 `timestep_fs` 下每段 `steps × timestep_fs = duration_ps` 且为整数步）；升温/淬火斜坡按 `ramp_chunks` 拆分为子段并线性控温，子段温度首尾连接、步数之和守恒；`timestep_fs` 限 0.25–2.0 fs（含 H 体系建议 ≤1.0 fs），所有温度 >0 K 且 `melting_temperature > preparation 温度`；`max_total_steps` 默认上限 500000。对偏离常规的语义情况（准备/平台/平衡段非恒温、熔化未升温、淬火未降温、最高温度 <800 K、平衡温度与准备温度不同、timestep>1.5 fs 等）返回 `warnings` 语义提示而不是锁死参数。
 - **结构连续性**（`chgnet_aimd_runner.py`）：第一段以 `starting_temperature=low_temperature` 初始化 Maxwell-Boltzmann 速度；之后每一段/子段直接把上一段最终 ASE Atoms（原子位置、晶胞、速度/momenta）作为下一段初态（`starting_temperature=None`，**不重置速度**）；每段边界记录并校验位置/晶胞/momenta 一致性；时间轴、轨迹（`md_out.traj`）与日志连续。
 - **工具**：
-  - `plan_amorphous_protocol(preset, durations_ps?, timestep_fs, low_temperature, melting_temperature, ramp_chunks, thermostat, ensemble, loginterval, seed)`：只读规划并严格校验，返回 Markdown 参数表与完整协议 JSON（含 stages / segments / continuity 校验项）。
-  - `build_amorphous_structure(input?, output?, device, dry_run, preset, durations_ps, ...)`：`input` 可为工作区结构文件；省略时自动保存当前活动文档到 `amorphous_run/<名称>_<时间>/POSCAR`；`dry_run=true` 仅规划校验不提交；执行时提交后台串行队列。输出：`CONTCAR_amorphous`、`OSZICAR`、`XDATCAR`、`OUTCAR`、`log.dat`、`md_out.traj`、`md_out.log`、`protocol.json`（含执行记录/阶段耗时/连续性校验）、`chgnet_amorphous.log`、`chgnet_result.json`。
+  - `plan_amorphous_protocol(preset, stages?, durations_ps?, steps?, timestep_fs, low_temperature, preparation_temperature?, melting_temperature, equilibration_temperature?, ramp_chunks, thermostat, ensemble, loginterval, seed)`：只读规划并严格校验，返回 Markdown 参数表、完整协议 JSON（含 stages / segments / continuity 校验项）与 warnings。
+  - `build_amorphous_structure(input?, output?, device, dry_run, stages?, durations_ps?, steps?, preset, ...)`：`input` 可为工作区结构文件；省略时自动保存当前活动文档到 `amorphous_run/<名称>_<时间>/POSCAR`；`dry_run=true` 仅规划校验不提交；执行时提交后台串行队列。输出：`CONTCAR_amorphous`、`OSZICAR`、`XDATCAR`、`OUTCAR`、`log.dat`、`md_out.traj`、`md_out.log`、`protocol.json`（含执行记录/阶段耗时/连续性校验）、`chgnet_amorphous.log`、`chgnet_result.json`。
   - 预设：`quick`（2.6 ps / 2600 步，测试用）、`standard`（默认 26 ps / 26000 步，示意图比例缩放）、`image`（示意时间轴完整 260 ps / 260000 步）、`custom`（用 `durations_ps` 五段时长）。
 - **注意**：AIMD 计算量很大，先向用户说明总时长/总步数与预计耗时，建议先用 `quick` 或短时长小体系测试后再运行完整协议；含 H 体系用 `timestep_fs ≤ 1.0`；可调整 `melting_temperature`（须高于材料熔点）、平台时长（使晶格记忆充分熔化）、淬火速率（越快越易玻璃化）与平衡时长。
 
+### 6. RDF 径向分布函数工具（非晶状态评估，`calculate_rdf`）
+
+- **用途**：评估 AIMD/其他方法所得结构是否为非晶/无序状态。输入可为工作区结构文件（`input`，如 `CONTCAR_amorphous` / POSCAR / CIF / XSD / CAR / XYZ 等）或当前活动文档（可用 `doc` 指定其它文档）。
+- **周期性边界条件**：支持**立方晶胞与非立方晶胞（正交、六方、单斜、三斜等任意晶胞三维 PBC）**；使用 ASE `neighbor_list` 按晶胞矢量平移枚举近邻（不只最小镜像近似），对非正交晶胞和大截断半径同样正确。
+- **参数**：`rmax`（默认 8.0 Å，0.5–60）、`dr`（默认 0.05 Å，0.005–1.0）、`pairs`（如 `"Cu-O"`、`"Cu-Cu,Cu-O"`、`"all"`）或 `partial=true`（计算全部元素对偏 RDF）、`output`（输出基准路径，默认 `rdf/rdf_<名称>_<时间>.csv/.png`）、`plot`（默认 true，matplotlib 可用时绘制曲线图 PNG 并作为图像附加给多模态模型）。
+- **返回指标**：总 RDF 与偏 RDF 的完整 `r / g(r) / coordination` 数组；第一峰位置与高度、第一谷位置、第一壳层平均配位数、长程尾部 g(r) 均值/标准差；非晶/晶态诊断提示（非晶通常第一峰较宽、长程振荡快速衰减趋于 1；晶态常出现尖锐分裂峰与长程周期振荡）；CSV 与 PNG（`image_path` / 相对路径）。日志与 Markdown 明确标注立方/非立方晶胞与 PBC 方法。
+- **只读属性**：已加入计划模式只读工具集合与 `amorphous` 智能体；离线命令 `RDF`（分析当前文档）/ `RDF <路径>` / `RDF rmax=10`。
+- **测试**：fcc Cu 第一峰 ≈ 2.556 Å、第一壳层配位数 12；对同一周期结构施加整数幺模矩阵变换为非正交三斜晶胞后 g(r) 与配位数完全一致；hcp Ti 六方晶胞正常计算；偏 RDF、CSV/PNG 输出与 `calculate_rdf` 工具均通过单元测试。
+
 ---
 
-## 功能总览（建模 / 审查 / 路径 / 数据 / 格式 / CHGNet / 非晶）
+---
+
+## 功能总览（建模 / 审查 / 路径 / 数据 / 格式 / CHGNet / 非晶 / RDF）
 
 | 模块 | 功能 | GUI 入口 | 智能体工具（LLM / 离线命令） |
 | --- | --- | --- | --- |
@@ -139,6 +159,7 @@ python -m unittest discover -s tests -v
 | **建模分析** | Slab 指标与约束校验、几何测量（距离/键角/二面角，最小镜像，多组）、成键分析、spglib 对称性（空间群/点群/操作/Wyckoff/独立位点）、结构对比（组成/晶格差异/位移 RMSD） | 对话 | `inspect_slab`、`measure_geometry`、`analyze_bonds`、`analyze_symmetry`、`compare_structures`；离线：`slab 指标`、`成键分析`、`对称性`、`距离 1 2`、`键角 1 2 3`、`二面角 1 2 3 4` |
 | **CHGNet 计算** | 三个内置计算器工具：固定晶胞弛豫（默认 fmax=0.05、保留固定原子）、变胞体相优化（默认 fmax=0.05）、单点能（能量/最大力/RMS 力/应力）；严格串行后台队列，对话自动异步等待 | 对话 | `chgnet_relax`、`chgnet_bulk`、`chgnet_single_point` |
 | **非晶构建智能体** | 五段首尾连接熔融-淬火协议规划/严格校验 + CHGNet AIMD 执行；段间温度、时间、步数、位置/晶胞/速度连续；段边界连续性校验 | 对话 | `plan_amorphous_protocol`、`build_amorphous_structure` |
+| **RDF 非晶评估** | 计算径向分布函数 g(r) 与配位数（支持立方/非立方任意周期晶胞 PBC 平移枚举，可算总 RDF 与元素对偏 RDF；返回第一峰/第一谷/第一壳层配位数/长程尾部统计与无序/晶态诊断，输出 CSV 与曲线图 PNG） | 对话 | `calculate_rdf`；离线：`RDF`、`RDF <结构文件>`、`RDF rmax=10` |
 | **计算路径构建** | `task-files/<结构>[/ads_<物种>]/<calc>` 标准目录：结构化批量创建+自动规范化名称+补齐 relax+展开 optical/band+自动核验；批量/单个目录创建与核验；`0.model/` 拒绝、`1.job/` 自动改写、路径限工作区 | 智能体 → 构建路径结构（路径智能体）… 弹窗（readme 编码识别/流式工具卡片/核验摘要/目录树实时刷新） | `build_calculation_paths`、`create_directories`、`create_directory`、`check_path_exists`、`get_directory_tree` |
 | **计划模式 + 泳道流程图** | 默认计划模式（只读：含 COD/本地检索/协议规划等只读工具 + `present_workflow`）；确认语自动切执行模式并连续执行；中途停下自动续跑 ≤3 次；泳道流程图（横轴=次序、纵轴=智能体/工具泳道）防重叠走线、缩放/拖拽/全屏/步骤详情 | 输入区「执行 / 计划」；智能体菜单；流程图卡片 | `present_workflow` |
 | **悬浮当前进度追踪** | 会话框右上角悬浮卡片按实际工具调用实时推进步骤状态（pending/running/done/failed/skipped），显示进度条/当前步骤/下一步/步骤列表；切换会话清空并重放恢复 | 自动生效 | `workflow_progress.py`、`FloatingFlowchart` |
@@ -152,7 +173,7 @@ python -m unittest discover -s tests -v
 
 ## 计划模式（PLAN MODE）与流程图
 
-- 右侧对话使用**统一主控建模智能体**（全部 66 个工具开放）；**默认计划模式（只读）**：只放行只读工具（结构/文档查询、位点/终端、`audit_model`、`inspect_slab`、`analyze_bonds`、`analyze_symmetry`、`measure_geometry`、`compare_structures`、3D 截图、`mp_search`、`cod_search`、`local_structure_search`、`plan_amorphous_protocol`、目录树/路径检查等）与 `present_workflow`；写工具（切面/吸附/保存、`cod_import_cif`、`local_structure_import`、`convert_structure`、`build_calculation_paths`、`chgnet_*`、`build_amorphous_structure` 等）在执行层被拒绝。
+- 右侧对话使用**统一主控建模智能体**（全部 67 个工具开放）；**默认计划模式（只读）**：只放行只读工具（结构/文档查询、位点/终端、`audit_model`、`inspect_slab`、`analyze_bonds`、`analyze_symmetry`、`measure_geometry`、`compare_structures`、3D 截图、`mp_search`、`cod_search`、`local_structure_search`、`plan_amorphous_protocol`、目录树/路径检查等）与 `present_workflow`；写工具（切面/吸附/保存、`cod_import_cif`、`local_structure_import`、`convert_structure`、`build_calculation_paths`、`chgnet_*`、`build_amorphous_structure` 等）在执行层被拒绝。
 - `present_workflow` 生成泳道流程图（横轴=操作次序，纵轴=智能体/工具泳道，如 MP-CIF / COD 检索 / 本地结构库 / 格式转换 / 建模工具 / 模型审查 / CHGNet / 非晶构建 / 主控智能体）；支持节点类型、`depends_on`、`true/false`、`loop_back`、`column`；三次贝塞尔大圆角 + 白色衬底 + 开放 V 形箭头；动态列间距/独立端口/独立通道/底部走线走廊防重叠；支持缩放、拖拽、适应窗口、100%、全屏（F11）、点击步骤详情。
 - 用户回复「确认执行」「按最终方案执行」「改完直接执行」等自动切执行模式并按最终方案连续执行；执行中模型停下询问时自动续跑（≤3 次/回合）；会话保存并恢复 `mode`、`workflow` 事件。
 
@@ -167,6 +188,7 @@ python -m unittest discover -s tests -v
   - `app/core/chgnet_opt_runner.py`：`--type relax|bulk|single_point`；relax/bulk 通过 `StructOptimizer`（设备 auto→cuda/cpu）优化；relax 把 POSCAR 固定原子转为 ASE `FixAtoms` 约束，输出保留 Selective dynamics；single_point 用 `CHGNet.load(use_device=...)` + `predict_structure` 计算能量/力/应力并原样回写；统一写 `OSZICAR`（VASP 风格能量）、`OUTCAR`（stdout 日志）、`XDATCAR`（标准：头只写一次 + 逐帧 Direct configuration）、`relax.pkl`、`chgnet_result.json`；采用绝对导入 + 启动时把项目根加入 `sys.path`，可被独立子进程执行。
   - `app/core/chgnet_jobs.py`：`ChgnetJobManager` 单工作线程 + FIFO 队列；`start_opt` / `start_single_point` / `start_amorphous`；子进程 stdout 逐行入日志与 tail；取消排队任务不启动、运行中 `taskkill /T /F`（Windows）；解析 `chgnet_result.json`；`status/wait/list_jobs/cancel`。
   - `app/agent/chgnet_tools.py`：三个计算器工具 + 非晶规划/构建工具；运行中返回 `job_id`，`ChatPanel._run_tool_at` 检测 `ASYNC_CHGNET_TOOLS` 后用 QTimer 异步轮询 `poll_async_job` 直到完成，期间状态行显示任务状态/耗时/日志尾行。
+- **RDF** `app/core/rdf.py`：ASE `neighbor_list('ijd', atoms, r_max)` 在任意三斜/立方周期晶胞平移枚举近邻；壳层体积 `4/3π(r_hi³−r_lo³)`，`g(r)=counts·V/(N_A·N_B·shell_vol)`；总 RDF 与元素对偏 RDF；第一峰/第一谷、配位数（累积计数/中心原子数）、长程尾部统计与非晶诊断。
 - **非晶协议** `app/core/amorphous.py`：`STAGE_ORDER` 五段、`PRESETS_PS`（image 20/55/50/60/75 ps；standard 2/5.5/5/6/7.5 ps；quick 0.2/0.55/0.5/0.6/0.75 ps）；`build_protocol` 生成 stages 与 segments（斜坡阶段步数整数分配并线性插值目标温度，首段起始=阶段起始，末段结束=阶段结束，子段首尾相连）；`validate_protocol` 校验阶段顺序/形态、温度首尾连接、时间/步数连续、steps×dt=duration、子段步数与时间守恒、总步数上限等；`format_protocol_markdown` 输出参数表与校验清单。
 - **AIMD 运行器** `app/core/chgnet_aimd_runner.py`：加载输入结构（format_convert 支持多格式）→ 校验协议 → 一次加载 CHGNet 模型 → 创建共享 `Trajectory` 与 `md_out.log` → 对每个 segment 调 `MolecularDynamics`（首段 `starting_temperature=low_temperature`，后续段 `starting_temperature=None` 复用当前 ASE Atoms 的 position/cell/momenta）→ 段边界断言/记录位置、晶胞、动量一致性 → 分小块运行并打印进度 → 汇总写出 `CONTCAR_amorphous`、`XDATCAR`、`OSZICAR`、`log.dat`、`protocol.json`（含 execution 阶段记录与连续性校验）、`chgnet_result.json`；同时支持参考脚本式单段 AIMD 参数。
 - **模型审查 `app/core/audit.py`**：最小镜像距离矩阵；间距/重叠（<0.55×共价半径和严重、<0.75×提示）；成键 1.25×共价半径和、键长统计、配位数、孤立原子；吸附物元数据/连通片段推断、内部成键与键角、锚定原子接触、位点一致性、吸附约束；slab 指标与固定原子；输出 errors/warnings/verdict/info/markdown。
@@ -205,7 +227,8 @@ buildmodel-only/
 │   │   ├── chgnet_opt_runner.py    # 内置 CHGNet relax/bulk/single_point 运行器（新增）
 │   │   ├── chgnet_aimd_runner.py   # 内置五段非晶 AIMD 运行器（新增）
 │   │   ├── chgnet_jobs.py          # CHGNet 严格串行 FIFO 任务管理（新增）
-│   │   ├── amorphous.py            # 五段非晶协议构造/校验/格式化（新增）
+│   │   ├── amorphous.py            # 五段非晶协议构造/校验/格式化（参数可自定义）（新增）
+│   │   ├── rdf.py                  # 径向分布函数 RDF（立方/非立方任意周期晶胞 PBC，新增）
 │   │   └── attachments.py
 │   ├── agent/
 │   │   ├── llm.py tools.py modeling_tools.py specialist_tools.py workflow_progress.py prompts.py offline.py path_agent.py
@@ -213,14 +236,14 @@ buildmodel-only/
 │   │   └── data_tools.py           # COD / 本地补充库 / 格式转换工具（新增）
 │   └── gui/                        # main_window / chat_panel / chat_widgets / flowchart / viewer / dialogs / ...
 │       └── assets/                 # viewer.html, viewer.js, 3Dmol-min.js
-└── tests/test_core.py              # 54 项单元测试
+└── tests/test_core.py              # 56 项单元测试
 ```
 
 ---
 
 ## 测试与其他说明
 
-- 测试：`python -m unittest discover -s tests -v`（54 项，全部通过；覆盖 COD 参数与 mock 检索/导入、本地补充库检索/导入/格式转换、CIF→XSD/CAR/XYZ/PDB/POSCAR 往返、CHGNet 三工具注册/默认 fmax=0.05/串行队列、五段非晶协议校验与段间连续性/工具 dry_run、run.bat CRLF 校验等）。
+- 测试：`python -m unittest discover -s tests -v`（56 项，全部通过；覆盖 COD 参数与 mock 检索/导入、本地补充库检索/导入/格式转换、CIF→XSD/CAR/XYZ/PDB/POSCAR 往返、CHGNet 三工具注册/默认 fmax=0.05/串行队列、五段非晶协议校验与段间连续性/工具 dry_run、run.bat CRLF 校验等）。
 - `config.ini` 含 LLM API Key 明文（已 `.gitignore`），请勿提交/分享；会话在 `data/sessions/`。
 - COD 检索需联网访问 `https://qiserver.ugr.es/cod/`；本地补充库、MP-CIF 与所有建模/审查/格式转换功能离线可用。
 - CHGNet 工具依赖本机 `chgnet` / `torch` 与可选 CUDA（`device=auto` 自动回退 CPU）；内置运行器均在本项目 `app/core/` 下，不引用外部 `ChGNetCalculater` 路径；输出写入输入结构所在目录。
