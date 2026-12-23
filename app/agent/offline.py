@@ -26,6 +26,10 @@ HELP_TEXT = """离线命令模式支持以下常用指令（自然语言，参�
 • NEB：`NEB 插点 <初态> <末态> 4 张`、`插点 4 idpp`、`写出 NEB 图像到 neb_out`
 • 模型审查与分析：`模型审查`（检查成键方式、键长、吸附位点、原子间距/重叠、吸附约束、真空与固定原子）、`slab 指标`（面内 a/b、厚度、真空、底部间距、分层与吸附约束）、`成键分析`、`对称性`（空间群/点群）、`距离 1 2`、`键角 1 2 3`、`二面角 1 2 3 4`
 • 结构整理：`折回晶胞`、`移除吸附物`
+• 格式转换：`转换格式 <输入路径> <输出路径>`（支持 CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB 互转，按扩展名判断目标格式）
+• COD 检索：`COD 检索 TiO2`、`COD 检索 sg:225`、`COD 导入 1010942`
+• 本地补充结构库：`本地结构检索 UiO-66`、`本地结构导入 crystal:MOFs/UiO/UiO-66.cif`
+• CHGNet / 非晶：请通过顶部「智能体」自然语言对话调用 `chgnet_relax` / `chgnet_bulk` / `chgnet_single_point` / `plan_amorphous_protocol` / `build_amorphous_structure`
 没有匹配到的指令会显示本帮助。配置 LLM（右上角设置 → 模型服务）后可用任意自然语言对话。"""
 
 
@@ -667,6 +671,27 @@ def interpret(controller, text: str) -> str:
         return _run(controller, "wrap_atoms")
     if re.search(r"移除吸附物|去除吸附物|删除吸附物|strip_adsorbates", query, re.I):
         return _run(controller, "strip_adsorbates")
+    m_conv = re.search(r"^(?:转换格式|格式转换|convert)\s+(.+)$", raw, re.I)
+    if m_conv:
+        tokens = re.findall(r'"[^"]+"|\'[^\']+\'|\S+', m_conv.group(1).strip())
+        tokens = [t.strip('"\'') for t in tokens if t.strip('"\'')]
+        if len(tokens) >= 2:
+            return _run(controller, "convert_structure", input=tokens[0], output=tokens[1])
+        if len(tokens) == 1:
+            return _run(controller, "convert_structure", input=tokens[0])
+        return "用法：转换格式 <输入结构路径> <输出路径>（例如：转换格式 cod_cif/1010942.cif converted/TiO2.xsd）"
+    m_cod_search = re.search(r"^(?:COD\s*检索|cod\s*search|检索\s*COD)\s*[:：]?\s*(.+)$", raw, re.I)
+    if m_cod_search:
+        return _run(controller, "cod_search", query=m_cod_search.group(1).strip())
+    m_cod_import = re.search(r"^(?:COD\s*导入|cod\s*import|导入\s*COD)\s*[:：]?\s*(\d+)$", raw, re.I)
+    if m_cod_import:
+        return _run(controller, "cod_import_cif", cod_id=m_cod_import.group(1))
+    m_local_search = re.search(r"^(?:本地结构检索|本地结构库检索|local\s*search)\s*[:：]?\s*(.+)$", raw, re.I)
+    if m_local_search:
+        return _run(controller, "local_structure_search", query=m_local_search.group(1).strip())
+    m_local_import = re.search(r"^(?:本地结构导入|local\s*import)\s*[:：]?\s*(.+)$", raw, re.I)
+    if m_local_import:
+        return _run(controller, "local_structure_import", id=m_local_import.group(1).strip())
     if re.search(r"截图|截屏|screenshot", query, re.I) and re.search(r"3d|视图|结构|截|view", query, re.I):
         m = re.search(r"(?:到|保存到|为|as)\s+([^\s]+\.png)", raw, re.I)
         return _run(controller, "capture_viewer_screenshot", path=(m.group(1) if m else None))

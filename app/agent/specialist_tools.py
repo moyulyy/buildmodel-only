@@ -21,6 +21,8 @@ READ_ONLY_TOOLS: set[str] = {
     "list_molecules", "suggest_reduced_matrix", "audit_model", "capture_viewer_screenshot",
     "inspect_slab", "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures",
     "present_workflow", "mp_library_info", "mp_search", "get_directory_tree", "check_path_exists",
+    # 新增只读能力：COD 在线检索、本地补充结构库检索/概况、非晶协议规划与校验
+    "cod_search", "local_structure_library_info", "local_structure_search", "plan_amorphous_protocol",
 }
 # 计划模式：只读工具 + 流程图/方案展示工具；禁止一切修改结构、写文件的操作
 PLAN_MODE_ALLOWED_TOOLS: set[str] = set(READ_ONLY_TOOLS) | {"present_workflow"}

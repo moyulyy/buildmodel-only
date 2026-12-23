@@ -57,7 +57,10 @@ def main() -> int:
         return 1
 
     if "--check" in sys.argv:
-        from app.core import adsorb, hetero, io, molecules, neb, ops, structure, surface, water  # noqa: F401
+        from app.core import (  # noqa: F401
+            adsorb, amorphous, chgnet_jobs, cod, format_convert, hetero, io, local_db, molecules, neb, ops,
+            structure, surface, water,
+        )
 
         print("依赖检查通过；核心模块导入成功。")
         return 0

@@ -1,8 +1,15 @@
-# 建模助手（Catalyst Builder Agent）运行依赖 —— 专注结构建模与模型审查
+# 建模助手（Catalyst Builder Agent）运行依赖
 PySide6>=6.5          # 本地桌面 GUI（含 QtWebEngine 用于内嵌 3Dmol）
 numpy>=1.24
 scipy>=1.10
-ase>=3.22
+ase>=3.22             # 结构格式 XSD/CAR/ARC/PDB 读写、FixAtoms 约束、MD 轨迹
 pymatgen>=2023.8
 spglib>=2.0
-httpx>=0.24           # OpenAI 兼容 LLM 接口（function calling 流式输出）
+httpx>=0.24           # OpenAI 兼容 LLM 接口与 COD 在线检索
+
+# ---- CHGNet 计算 / 非晶 AIMD（可选，内置运行器 app/core/chgnet_*_runner.py 使用）----
+# 需要与本机 GPU/CUDA 匹配的 PyTorch；CPU 环境也可运行但较慢。
+# 安装示例（CUDA 11.8）：pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu118
+#                        pip install chgnet
+# chgnet>=0.4
+# torch>=2.0

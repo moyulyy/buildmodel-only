@@ -1421,12 +1421,19 @@ class MainWindow(QMainWindow):
             "  · 测量第 1、2 个原子距离或第 1–3 个原子键角；分析当前结构成键/配位数/对称性\n"
             "  · 晶格匹配 UP.vasp DN.vasp，再用第 1 个匹配构建异质结\n"
             "  · 计算路径：Cu111 表面吸附 CO、COOH，创建 relax 与 freq 目录并核验\n\n"
-            "【建模与审查工具（专注建模，不执行能量计算/后处理/写报告）】\n"
-            "右侧对话由统一主控建模智能体处理全部任务：MP-CIF 本地离线库检索与导入晶体 CIF、切面/超胞/晶格编辑/固定/吸附、"
-            "异质结堆叠与 UP-DN 晶格匹配、NEB 插点、水盒子、分子生成（MK-MOLE 式流式生成）、原子增删改查/切分/平移旋转/折回晶胞/移除吸附物；\n"
+            "【建模与审查工具（专注建模 + 数据检索/格式转换 + CHGNet 弛豫/单点能 + 非晶构建）】\n"
+            "右侧对话由统一主控建模智能体处理全部任务：MP-CIF 本地离线库检索与导入晶体 CIF、COD 在线检索（qiserver.ugr.es/cod，cod_search → cod_import_cif，"
+            "用于寻找 MP 库找不到的 CIF）、本地补充结构库（data/CoRE-COFs_1242-v7.0 与 data/Crystal_structures-master：local_structure_search / local_structure_import）、"
+            "结构格式互转（convert_structure：CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB 互转，可转换当前文档或工作区文件）；\n"
+            "切面/超胞/晶格编辑/固定/吸附、异质结堆叠与 UP-DN 晶格匹配、NEB 插点、水盒子、分子生成（MK-MOLE 式流式生成）、"
+            "原子增删改查/切分/平移旋转/折回晶胞/移除吸附物；\n"
             "模型审查工具：audit_model（全面审查，可用 doc 指定文档）、inspect_slab（a/b、厚度、真空、底部间距、分层、吸附约束）、"
             "analyze_bonds（成键/键长/配位数/孤立原子/重叠）、analyze_symmetry（spglib 空间群/点群）、measure_geometry（距离/键角/二面角）、"
             "compare_structures（结构对比：晶格差异与位移 RMSD）；\n"
+            "CHGNet 计算器（项目内置运行器，不引用外部路径，严格串行后台队列）：chgnet_relax（固定晶胞弛豫，保留 Selective dynamics 固定原子，默认 fmax=0.05 eV/Å）、"
+            "chgnet_bulk（变胞体相优化，默认 fmax=0.05）、chgnet_single_point（固定结构单点能/受力/应力）；输出写入输入结构所在目录；\n"
+            "非晶构建智能体：plan_amorphous_protocol（只读规划/严格校验五段首尾连接协议）与 build_amorphous_structure（Preparation → Melting → Melting plateau → "
+            "Quenching → Equilibration 五段熔融-淬火 AIMD，段间温度/时间/位置/速度首尾连接，支持 dry_run）；\n"
             "计算路径目录：build_calculation_paths（首选：按体系列表一次性创建并核验 task-files/ 规范目录）、"
             "create_directories / create_directory / check_path_exists / get_directory_tree（不创建 0.model/，不使用 1.job/）。\n"
             "默认进入计划模式（只读）：智能体先调用 present_workflow 输出泳道流程图卡片（横轴=操作次序，纵轴=智能体/工具；点击任意步骤格子弹出详情，支持放大与全屏 F11），"
@@ -1450,10 +1457,12 @@ class MainWindow(QMainWindow):
         AlertSheet.inform(
             self, f"关于 {__app_name__}",
             f"{__app_name__} v{__version__}\n面向计算化学表面催化的本地建模助手（PySide6 原生无边框圆角窗口 + 内嵌 3Dmol，无 Web 服务器）。\n"
-            "专注结构建模、模型审查与计算路径构建，不包含能量计算、后处理绘图或报告生成功能。",
+            "专注结构建模、模型审查、计算路径构建、COD 在线/本地补充结构检索、格式互转、CHGNet 弛豫/体相优化/单点能与非晶 AIMD 构建；"
+            "不包含频率/NEB 能垒后处理、能量台阶图、结构出图或报告生成功能。",
             detail=("核心算法参考：Sci-Circle 构建菜单（cleave-surface 切面、水盒子、晶格参数、异质结堆叠、NEB IDPP）、"
                     "Binary-heterojunction（UP/DN 晶格矢量匹配）、sc 系列工具（fixatom / split-POSCAR / idpp_win / MK-MOLE 等）、"
-                    "Vasper 与 vasp-agent（界面、计划模式与 3D 周期显示思路）、3Dmol.js。\n"
+                    "Vasper 与 vasp-agent（界面、计划模式与 3D 周期显示思路）、3Dmol.js、Crystallography Open Database（COD 在线检索）、"
+                    "CoRE-COFs 与 Crystal_structures 本地结构集、CHGNet（内置弛豫/单点能/AIMD 运行器）。\n"
                     "所有设置仅保存在本机应用根目录 config.ini；会话保存在 data/sessions/。"),
             icon_name="atom",
         )

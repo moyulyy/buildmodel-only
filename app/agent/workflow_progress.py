@@ -26,6 +26,11 @@ STATUSES = ("pending", "running", "done", "failed", "skipped")
 # 工具 -> 类别（None 表示默认仅按工具名精确匹配；"ignore" 表示完全不参与进度）
 TOOL_CATEGORY: dict[str, str | None] = {
     "mp_library_info": "cif", "mp_search": "cif", "mp_import_cif": "cif",
+    "cod_search": "cif", "cod_import_cif": "cif",
+    "local_structure_library_info": None, "local_structure_search": "cif", "local_structure_import": "cif",
+    "convert_structure": "convert",
+    "chgnet_relax": "chgnet_relax", "chgnet_bulk": "chgnet_bulk", "chgnet_single_point": "chgnet_single_point",
+    "plan_amorphous_protocol": None, "build_amorphous_structure": "amorphous",
     "get_directory_tree": "path", "create_directory": "path", "create_directories": "path",
     "build_calculation_paths": "path", "check_path_exists": "path",
     "save_structure": "save",
@@ -49,7 +54,12 @@ TOOL_CATEGORY: dict[str, str | None] = {
 }
 
 CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "cif": ("mp-cif", "mp_search", "mp_import", "mp_import_cif", "晶体库", "体相", "bulk", "cif"),
+    "cif": ("mp-cif", "mp_search", "mp_import", "mp_import_cif", "cod", "cod_search", "cod_import", "本地", "补充", "local_structure", "晶体库", "体相", "bulk", "cif"),
+    "convert": ("转换", "格式", "convert_structure", "xsd", "car", "xyz", "互转"),
+    "chgnet_relax": ("弛豫", "优化", "relax", "chgnet_relax", "结构优化", "固定晶胞"),
+    "chgnet_bulk": ("变胞", "bulk", "体相优化", "chgnet_bulk"),
+    "chgnet_single_point": ("单点", "single_point", "singlepoint", "单点能", "chgnet_single_point"),
+    "amorphous": ("非晶", "amorphous", "熔融", "淬火", "aimd", "五段", "非晶构建"),
     "path": ("路径", "目录", "create_directory", "create_directories", "build_calculation_paths", "task-files", "文件夹"),
     "save": ("保存", "save_structure", "写入", "导出", "poscar"),
     "modeling": (
@@ -67,6 +77,15 @@ TOOL_SPECIFIC_KEYWORDS: dict[str, tuple[str, ...]] = {
     "mp_search": ("mp_search", "检索", "mp-cif", "体相", "cu 体相", "pt 体相"),
     "mp_import_cif": ("mp_import", "导入", "体相", "mp-cif", "晶体"),
     "mp_library_info": ("晶体库", "mp-cif", "体相"),
+    "cod_search": ("cod", "检索", "晶体", "体相", "cif"),
+    "cod_import_cif": ("cod", "导入", "下载", "cif"),
+    "local_structure_search": ("本地", "补充", "检索", "结构库", "cof", "mof"),
+    "local_structure_import": ("本地", "补充", "导入", "cof", "mof"),
+    "convert_structure": ("转换", "格式", "convert", "xsd", "car", "xyz"),
+    "chgnet_relax": ("弛豫", "relax", "优化", "结构弛豫"),
+    "chgnet_bulk": ("变胞", "bulk", "体相优化", "优化"),
+    "chgnet_single_point": ("单点", "single_point", "singlepoint", "能量"),
+    "build_amorphous_structure": ("非晶", "amorphous", "熔融", "淬火", "aimd", "构建非晶"),
     "get_directory_tree": ("目录", "环境", "路径", "get_directory_tree"),
     "create_directory": ("目录", "路径", "create_directory", "文件夹", "mkdir"),
     "create_directories": ("目录", "路径", "批量", "create_directories", "文件夹"),
@@ -98,7 +117,12 @@ TOOL_SPECIFIC_KEYWORDS: dict[str, tuple[str, ...]] = {
 }
 
 CATEGORY_AGENT_HINTS: dict[str, tuple[str, ...]] = {
-    "cif": ("mp-cif", "mp_cif", "materials"),
+    "cif": ("mp-cif", "mp_cif", "materials", "cod", "本地", "补充"),
+    "convert": ("转换", "格式", "建模"),
+    "chgnet_relax": ("chgnet", "弛豫", "优化", "计算"),
+    "chgnet_bulk": ("chgnet", "变胞", "优化", "计算"),
+    "chgnet_single_point": ("chgnet", "单点", "计算"),
+    "amorphous": ("非晶", "amorphous", "aimd", "计算"),
     "path": ("路径", "path"),
     "save": ("路径", "path", "保存"),
     "modeling": ("建模", "表面建模", "建模工具"),
@@ -110,6 +134,7 @@ _READONLY_REQUIRED_EXCLUDE = {
     "capture_viewer_screenshot", "present_workflow", "select_atoms", "clear_selection",
     "get_directory_tree", "check_path_exists", "mp_library_info",
     "inspect_slab", "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures",
+    "cod_search", "local_structure_library_info", "local_structure_search", "plan_amorphous_protocol",
 }
 
 
@@ -261,10 +286,28 @@ class WorkflowProgressTracker:
         if tool_l:
             if re.search(rf"(?<![a-z0-9_]){re.escape(tool_l)}(?![a-z0-9_])", text):
                 explicit = 24
-        # 角色隔离：建模工具只推进建模/表面建模类泳道（避免误匹配到审查/路径步骤）
+        # 角色隔离：CHGNet / 非晶泳道仅由对应类别工具（或显式工具名）推进；
+        # 建模工具只推进建模/表面建模类泳道（避免误匹配到审查/路径步骤）
+        if explicit == 0 and agent:
+            if ("非晶" in agent or "amorphous" in agent) and cat != "amorphous":
+                return 0
+            if "chgnet" in agent and cat not in ("chgnet_relax", "chgnet_bulk", "chgnet_single_point"):
+                return 0
+        if cat == "amorphous" and explicit == 0 and agent and not any(k in agent for k in ("非晶", "amorphous", "aimd")):
+            return 0
+        if cat in ("chgnet_relax", "chgnet_bulk", "chgnet_single_point") and explicit == 0 and agent and "chgnet" not in agent:
+            # 放宽：步骤 agent 为计算/主控/建模也可匹配（避免用户流程未写 CHGNet 泳道）
+            if not any(k in agent for k in ("chgnet", "计算", "主控")):
+                return 0
         if cat == "modeling" and explicit == 0 and agent and not any(h in agent for h in CATEGORY_AGENT_HINTS["modeling"]):
             return 0
         title_l = str(step.get("title") or "").lower()
+        if cat == "chgnet_relax" and explicit == 0 and ("单点" in title_l or "bulk" in title_l or "变胞" in title_l):
+            return 0
+        if cat == "chgnet_bulk" and explicit == 0 and ("单点" in title_l or "relax" in title_l or "弛豫" in title_l):
+            return 0
+        if cat == "chgnet_single_point" and explicit == 0 and ("弛豫" in title_l or "bulk" in title_l or "非晶" in title_l):
+            return 0
         if cat == "audit" and explicit == 0:
             has_audit_agent = any(h in agent for h in CATEGORY_AGENT_HINTS.get("audit", ()))
             has_audit_title = any(k in title_l for k in ("审查", "通过", "audit"))

@@ -1168,15 +1168,18 @@ class TestSpecialistAgents(unittest.TestCase):
     def test_plan_mode_guard_and_workflow(self):
         from app.agent import prompts, specialist_tools, tools
 
-        self.assertEqual(len(tools.TOOLS), 55)
+        self.assertEqual(len(tools.TOOLS), 66)
         # 计算 / 后处理 / 报告 / 知识库 / 语音相关工具已移除，仅保留建模与审查工具
-        for removed in ("chgnet_check", "chgnet_relax", "chgnet_freq", "chgnet_neb", "chgnet_wait_job",
+        for removed in ("chgnet_check", "chgnet_freq", "chgnet_neb", "chgnet_wait_job",
                         "plot_energy_profile", "export_structure_image", "generate_research_report",
                         "collect_report_materials", "kb_search", "kb_research", "kb_add_file", "kb_reindex"):
             self.assertNotIn(removed, tools.TOOLS, removed)
         for name in ("cleave_surface", "add_adsorbate", "audit_model", "inspect_slab", "analyze_bonds",
                      "analyze_symmetry", "measure_geometry", "compare_structures", "wrap_atoms", "strip_adsorbates",
-                     "build_calculation_paths", "create_directories", "mp_search", "mp_import_cif", "present_workflow"):
+                     "build_calculation_paths", "create_directories", "mp_search", "mp_import_cif", "present_workflow",
+                     "cod_search", "cod_import_cif", "local_structure_library_info", "local_structure_search",
+                     "local_structure_import", "convert_structure", "chgnet_relax", "chgnet_bulk",
+                     "chgnet_single_point", "plan_amorphous_protocol", "build_amorphous_structure"):
             self.assertIn(name, tools.TOOLS, name)
         # 统一主控智能体：执行模式可用全部工具；计划模式仅只读 + 流程图
         self.assertIsNone(specialist_tools.allowed_tools_for("orchestrator", "execute"))
@@ -1186,10 +1189,13 @@ class TestSpecialistAgents(unittest.TestCase):
         plan_allowed = specialist_tools.allowed_tools_for("orchestrator", "plan")
         self.assertIn("present_workflow", plan_allowed)
         self.assertIn("mp_search", plan_allowed)
-        for ro in ("audit_model", "inspect_slab", "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures"):
+        for ro in ("audit_model", "inspect_slab", "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures",
+                   "cod_search", "local_structure_library_info", "local_structure_search", "plan_amorphous_protocol"):
             self.assertIn(ro, plan_allowed, ro)
         for rw in ("cleave_surface", "add_adsorbate", "save_structure", "wrap_atoms", "strip_adsorbates",
-                   "create_directory", "create_directories", "build_calculation_paths", "mp_import_cif"):
+                   "create_directory", "create_directories", "build_calculation_paths", "mp_import_cif",
+                   "cod_import_cif", "local_structure_import", "convert_structure",
+                   "chgnet_relax", "chgnet_bulk", "chgnet_single_point", "build_amorphous_structure"):
             self.assertNotIn(rw, plan_allowed, rw)
         self.assertIn("get_directory_tree", plan_allowed)
         self.assertIn("check_path_exists", plan_allowed)
@@ -1202,13 +1208,20 @@ class TestSpecialistAgents(unittest.TestCase):
         sys_prompt = prompts.SYSTEM_PROMPT
         for token in ("建模助手", "mp_import_cif", "cleave_surface", "audit_model", "inspect_slab",
                       "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures",
-                      "build_calculation_paths", "present_workflow", "路径智能体", "吸附体系硬性约束"):
+                      "build_calculation_paths", "present_workflow", "路径智能体", "吸附体系硬性约束",
+                      "cod_search", "cod_import_cif", "local_structure_search", "convert_structure",
+                      "chgnet_relax", "chgnet_bulk", "chgnet_single_point", "plan_amorphous_protocol",
+                      "build_amorphous_structure", "五段首尾连接", "Preparation", "Melting", "Quenching", "Equilibration"):
             self.assertIn(token, sys_prompt, token)
-        for removed in ("chgnet_relax", "plot_energy_profile", "generate_research_report", "export_structure_image",
-                        "kb_search", "CHGNet", "ZPE", "能量台阶图", "写报告子智能体"):
+        for removed in ("plot_energy_profile", "generate_research_report", "export_structure_image",
+                        "kb_search", "能量台阶图", "写报告子智能体"):
             self.assertNotIn(removed, sys_prompt, removed)
+        for removed in ("plot_energy_profile", "generate_research_report", "export_structure_image",
+                        "kb_search", "能量台阶图", "写报告子智能体"):
             self.assertNotIn(removed, prompts.PLAN_MODE_INSTRUCTION, removed)
             self.assertNotIn(removed, prompts.CONFIRMED_PLAN_INSTRUCTION, removed)
+        self.assertIn("cod_search", prompts.PLAN_MODE_INSTRUCTION)
+        self.assertIn("plan_amorphous_protocol", prompts.PLAN_MODE_INSTRUCTION)
         self.assertIn("PLAN MODE", prompts.PLAN_MODE_INSTRUCTION)
         self.assertIn("present_workflow", prompts.PLAN_MODE_INSTRUCTION)
         # 设置中的智能体列表：仅保留建模相关的 5 个
@@ -1216,7 +1229,7 @@ class TestSpecialistAgents(unittest.TestCase):
 
         self.assertEqual(
             list(settings_mod.AGENT_SPECS),
-            ["orchestrator", "molecule", "surface", "hetero", "path"],
+            ["orchestrator", "molecule", "surface", "hetero", "path", "cod", "amorphous"],
         )
         with tempfile.TemporaryDirectory(prefix="cb_wf_") as td:
             ctrl = self._DummyController(td)
@@ -1652,9 +1665,11 @@ class TestModelingPromptAndBranding(unittest.TestCase):
 
         self.assertEqual(__app_name__, "建模助手")
         self.assertTrue(__version__.startswith("2."))
-        for legacy in ("表面催化demo", "CHGNet", "plot_energy_profile", "generate_research_report", "export_structure_image"):
+        for legacy in ("表面催化demo", "plot_energy_profile", "generate_research_report", "export_structure_image"):
             self.assertNotIn(legacy, prompts.SYSTEM_PROMPT)
         self.assertIn("建模助手", prompts.SYSTEM_PROMPT)
+        self.assertIn("CHGNet", prompts.SYSTEM_PROMPT)
+        self.assertIn("COD", prompts.SYSTEM_PROMPT)
 
     def test_attachments_references_and_llm_content(self):
         from app.core import attachments as att_mod
@@ -1759,6 +1774,357 @@ class TestModelingPromptAndBranding(unittest.TestCase):
         self.assertIn("marker-end=", edge_svg)
         self.assertGreater(h, 200)
         self.assertLess(w / h, 4.5)
+
+
+class TestV21Features(unittest.TestCase):
+    """v2.1 新功能：COD 检索 / 本地补充结构库 / 格式互转 / CHGNet 三工具 / 五段非晶协议 / run.bat 修复。"""
+
+    class _Dummy:
+        def __init__(self, workspace):
+            self.workspace_dir = Path(workspace)
+            self.docs = []
+            self._active = -1
+            self.settings = {}
+            self.selection = []
+            self.last_workflow = None
+
+        def active_doc(self):
+            return self.docs[self._active] if 0 <= self._active < len(self.docs) else None
+
+        def require_atoms(self):
+            return self.active_doc().atoms
+
+        def new_document(self, atoms, title, **kwargs):
+            from types import SimpleNamespace
+
+            doc = SimpleNamespace(title=title, atoms=atoms, **kwargs)
+            self.docs.append(doc)
+            self._active = len(self.docs) - 1
+            return doc
+
+    def test_cod_search_params_and_mocked_tools(self):
+        from unittest.mock import patch
+        from app.agent import tools
+        from app.core import cod
+
+        self.assertEqual(cod.build_search_params("1010942", "auto"), {"id": "1010942"})
+        self.assertEqual(cod.build_search_params("Ti O", "auto"), {"el1": "Ti", "el2": "O"})
+        self.assertEqual(cod.build_search_params("225", "spacegroup"), {"space_group_number": "225"})
+        self.assertEqual(cod.build_search_params("sg:225", "auto"), {"space_group_number": "225"})
+        self.assertEqual(cod.build_search_params("doi:10.1021/ja9052569", "auto"), {"doi": "10.1021/ja9052569"})
+        self.assertIn("TiO2", cod._formula_candidates("TiO2"))
+        self.assertIn("O2 Ti", cod._formula_candidates("TiO2"))
+        rec = cod.normalize_record({
+            "file": "1010942", "formula": "- O2 Ti -", "chemname": "Titanium oxide", "sg": "I 41/a m d :1",
+            "sgNumber": "141", "a": "3.73", "b": "3.73", "c": "9.37", "alpha": "90", "beta": "90", "gamma": "90",
+            "year": "1924", "journal": "Z. Kristallogr.", "doi": "10.1/x", "title": "TiO2",
+        })
+        self.assertEqual(rec["cod_id"], "1010942")
+        self.assertEqual(rec["formula"], "O2 Ti")
+        self.assertEqual(rec["spacegroup_number"], 141)
+        self.assertAlmostEqual(rec["cell"]["a"], 3.73)
+
+        class FakeResp:
+            def __init__(self, payload=None, text="", status_code=200):
+                self._payload = payload
+                self.text = text
+                self.status_code = status_code
+
+            def json(self):
+                if self._payload is None:
+                    raise ValueError("no json")
+                return self._payload
+
+        sample = [{"file": "900001", "formula": "O2 Ti", "sg": "I 41/a m d", "sgNumber": "141",
+                   "a": "3.78", "b": "3.78", "c": "9.51", "alpha": "90", "beta": "90", "gamma": "90",
+                   "year": "2020", "journal": "J. Test", "doi": "10.0/test", "title": "TiO2 test"}]
+        cif_text = "data_900001\n_cell_length_a 3.78\n_cell_length_b 3.78\n_cell_length_c 9.51\nloop_\n_atom_site_label\n_atom_site_type_symbol\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\nTi1 Ti 0 0 0\nO1 O 0.3 0.3 0.2\n"
+        calls = []
+
+        def fake_get(url, params=None, headers=None, timeout=None, follow_redirects=True):
+            calls.append((url, params))
+            if url.endswith("/result"):
+                if params.get("formula") == "TiO2":
+                    return FakeResp([], "[]")
+                if params.get("formula") == "O2 Ti":
+                    return FakeResp(sample, "[]")
+                return FakeResp(sample, "[]")
+            if url.endswith("/900001.cif"):
+                return FakeResp(None, cif_text)
+            return FakeResp(None, "not found", status_code=404)
+
+        with tempfile.TemporaryDirectory(prefix="cb_cod_") as td:
+            ctrl = self._Dummy(td)
+            with patch.object(cod.httpx, "get", fake_get):
+                res = tools.execute_tool(ctrl, "cod_search", {"query": "TiO2", "size": 5})
+                self.assertTrue(res["ok"], res)
+                self.assertIn("900001", res["message"])
+                self.assertIn("Hill", res["message"])
+                self.assertEqual(res["data"]["total_count"], 1)
+                self.assertEqual(res["data"]["results"][0]["cod_id"], "900001")
+                # 请求包含化学式回退：先 TiO2 再 O2 Ti
+                formula_calls = [p.get("formula") for u, p in calls if u.endswith("/result")]
+                self.assertEqual(formula_calls[:2], ["TiO2", "O2 Ti"])
+                imp = tools.execute_tool(ctrl, "cod_import_cif", {"cod_id": "900001"})
+                self.assertTrue(imp["ok"], imp)
+                self.assertTrue((Path(td) / "cod_cif" / "900001.cif").is_file())
+                self.assertEqual(len(ctrl.docs), 1)
+                self.assertEqual(ctrl.docs[0].meta["cod_id"], "900001")
+                self.assertEqual(ctrl.docs[0].meta["source"], "COD")
+
+    def test_format_conversion_roundtrip_all_formats(self):
+        from app.agent import tools
+        from app.core import adsorb, format_convert, surface
+
+        slab = surface.cleave(cu_bulk(), (1, 1, 1), thickness=8.0, vacuum=18.0, supercell=(4, 4), fix_layers=1)["slabs"][0]["atoms"]
+        atoms, _info = adsorb.add_adsorbate(slab, species="CO", site="ontop", site_index=0, height=2.0)
+        n = len(atoms)
+        symbols = atoms.get_chemical_symbols()
+        with tempfile.TemporaryDirectory(prefix="cb_conv_") as td:
+            ws = Path(td)
+            ctrl = self._Dummy(ws)
+            src = ws / "in.vasp"
+            from app.core.io import write_structure
+
+            write_structure(atoms, src, comment="fixed test")
+            poscar_res = None
+            for fmt in ("cif", "xsd", "car", "xyz", "pdb", "poscar"):
+                out = f"conv/out.{fmt}"
+                r = tools.execute_tool(ctrl, "convert_structure", {"input": "in.vasp", "output": out, "open_doc": False})
+                self.assertTrue(r["ok"], f"{fmt}: {r}")
+                self.assertTrue((ws / out).is_file())
+                back, meta = format_convert.read_structure_any(ws / out, fmt)
+                self.assertEqual(len(back), n, fmt)
+                self.assertEqual(back.get_chemical_symbols(), symbols, fmt)
+                if fmt not in ("xyz",):
+                    self.assertTrue(np.allclose(sorted(back.cell.lengths()), sorted(atoms.cell.lengths()), atol=1e-2), fmt)
+                else:
+                    self.assertTrue(any("XYZ" in x for x in r["data"].get("notes") or []))
+                if fmt == "cif":
+                    self.assertTrue(any("Selective dynamics" in x for x in r["data"].get("notes") or []))
+                if fmt == "poscar":
+                    poscar_res = r
+            # POSCAR 保留固定原子标记；非 POSCAR 转换给出提示
+            self.assertEqual(int(format_convert.core_io.fixed_mask(format_convert.read_structure_any(ws / "conv/out.poscar")[0]).sum()), int(format_convert.core_io.fixed_mask(atoms).sum()))
+            self.assertIsNotNone(poscar_res)
+            self.assertEqual(poscar_res["data"].get("notes") or [], [])
+            # 从当前活动文档转换（无 input）
+            ctrl.new_document(atoms, "Cu111+CO", meta={}, dirty=False)
+            r2 = tools.execute_tool(ctrl, "convert_structure", {"output": "doc_out.xsd", "open_doc": True})
+            self.assertTrue(r2["ok"], r2)
+            self.assertTrue((ws / "doc_out.xsd").is_file())
+            self.assertEqual(len(ctrl.docs), 2)
+            # 省略 output 时自动生成到 converted/
+            r3 = tools.execute_tool(ctrl, "convert_structure", {"input": "conv/out.cif", "output_format": "car", "open_doc": False})
+            self.assertTrue(r3["ok"], r3)
+            self.assertTrue(str(r3["data"]["relative_path"]).startswith("converted/") and r3["data"]["relative_path"].endswith(".car"))
+
+    def test_local_db_library_search_and_import(self):
+        from app.agent import tools
+        from app.core import local_db
+
+        info = local_db.library_info()
+        if not info.get("total"):
+            self.skipTest("本地补充结构数据目录不存在")
+        self.assertEqual(info["sources"]["CoRE-COFs_1242-v7.0"]["count"], 1242)
+        self.assertGreaterEqual(info["sources"]["Crystal_structures-master"]["count"], 80)
+        self.assertIn("MOFs", info["sources"]["Crystal_structures-master"]["categories"])
+        self.assertIn("BiVO4", info["sources"]["Crystal_structures-master"]["categories"])
+        with tempfile.TemporaryDirectory(prefix="cb_local_") as td:
+            ctrl = self._Dummy(td)
+            r = tools.execute_tool(ctrl, "local_structure_library_info", {})
+            self.assertTrue(r["ok"], r)
+            self.assertIn("CoRE-COFs_1242-v7.0", r["message"])
+            # CoRE 元数据（Excel）与化学式解析
+            cof = tools.execute_tool(ctrl, "local_structure_search", {"query": "COF-1", "source": "CoRE-COFs", "limit": 5})
+            self.assertTrue(cof["ok"], cof)
+            self.assertGreater(cof["data"]["total_count"], 0)
+            self.assertTrue(any(x["formula"] for x in cof["data"]["results"]))
+            self.assertTrue(any("COF" in (x["name"] or "") for x in cof["data"]["results"]))
+            # 元素与类别过滤
+            r2 = tools.execute_tool(ctrl, "local_structure_search", {"elements": "Ti O", "limit": 10})
+            self.assertTrue(r2["ok"], r2)
+            self.assertGreater(r2["data"]["total_count"], 0)
+            for item in r2["data"]["results"]:
+                els = set(item.get("elements") or [])
+                self.assertTrue({"Ti", "O"}.issubset(els), item)
+            r3 = tools.execute_tool(ctrl, "local_structure_search", {"query": "UiO-66", "limit": 5})
+            self.assertTrue(r3["ok"] and r3["data"]["total_count"] >= 1, r3)
+            entry = next(x for x in r3["data"]["results"] if x["format"] == "cif")
+            imp = tools.execute_tool(ctrl, "local_structure_import", {"id": entry["id"], "target_format": "xsd", "open_doc": True})
+            self.assertTrue(imp["ok"], imp)
+            self.assertTrue(str(imp["data"]["relative_path"]).endswith(".xsd"))
+            self.assertEqual(imp["data"]["output_format"], "xsd")
+            self.assertTrue((Path(td) / imp["data"]["relative_path"]).is_file())
+            self.assertEqual(len(ctrl.docs), 1)
+            self.assertEqual(ctrl.docs[0].meta["source"], "Crystal_structures-master")
+            self.assertEqual(len(ctrl.docs[0].atoms), 114)
+
+    def test_amorphous_protocol_validation_and_continuity(self):
+        from app.agent import tools
+        from app.core import amorphous
+
+        # image 预设与示意图时间轴 0–20–75–125–185–260 ps 完全一致
+        img = amorphous.build_protocol(preset="image")
+        self.assertEqual(img["total_duration_ps"], 260.0)
+        self.assertEqual([st["duration_ps"] for st in img["stages"]], [20.0, 55.0, 50.0, 60.0, 75.0])
+        self.assertEqual([st["start_time_ps"] for st in img["stages"]], [0.0, 20.0, 75.0, 125.0, 185.0])
+        self.assertEqual([st["end_temperature"] for st in img["stages"]], [300.0, 1500.0, 1500.0, 300.0, 300.0])
+        self.assertEqual(img["total_steps"], 260000)
+        # 默认 standard：26 ps，与 image 同比例缩放 1/10
+        std = amorphous.build_protocol(preset="standard")
+        self.assertEqual(std["total_duration_ps"], 26.0)
+        self.assertEqual(std["total_steps"], 26000)
+        self.assertEqual([st["duration_ps"] for st in std["stages"]], [2.0, 5.5, 5.0, 6.0, 7.5])
+        # 首尾连接：相邻阶段温度连续、时间/步数连续、斜坡子段首尾温度连续且步数守恒
+        for proto in (img, std, amorphous.build_protocol(preset="quick")):
+            val = amorphous.validate_protocol(proto)
+            self.assertTrue(val["valid"])
+            stages = proto["stages"]
+            self.assertEqual(len(stages), 5)
+            for a, b in zip(stages, stages[1:]):
+                self.assertAlmostEqual(a["end_temperature"], b["start_temperature"], places=6)
+                self.assertAlmostEqual(a["end_time_ps"], b["start_time_ps"], places=6)
+                self.assertEqual(a["end_step"] + 1, b["start_step"])
+            for a, b in zip(proto["segments"], proto["segments"][1:]):
+                self.assertAlmostEqual(a["end_temperature"], b["start_temperature"], places=6)
+                self.assertAlmostEqual(a["end_time_ps"], b["start_time_ps"], places=6)
+                self.assertEqual(a["end_step"] + 1, b["start_step"])
+            self.assertEqual(sum(s["steps"] for s in proto["segments"]), proto["total_steps"])
+            self.assertAlmostEqual(proto["segments"][-1]["end_temperature"], stages[-1]["end_temperature"])
+        # 参数错误：时长数量不对 / 熔化温度过低 / timestep 越界 / 不可整除 / 外部协议被篡改
+        for kw in (dict(preset="custom", durations_ps=[1, 2, 3, 4]),
+                   dict(preset="standard", melting_temperature=600),
+                   dict(preset="standard", timestep_fs=5.0),
+                   dict(preset="standard", low_temperature=1500, melting_temperature=300),
+                   dict(preset="standard", ramp_chunks=0),
+                   dict(preset="custom", durations_ps=[0, 1, 1, 1, 1])):
+            with self.assertRaises(Exception, msg=str(kw)):
+                amorphous.build_protocol(**kw)
+        bad_gap = json.loads(json.dumps(std))
+        bad_gap["stages"][1]["end_temperature"] = 1400.0  # Melting 结束 1400 与 plateau 起始 1500 不连续
+        with self.assertRaisesRegex(ValueError, "首尾连接"):
+            amorphous.validate_protocol(bad_gap)
+        bad_time = json.loads(json.dumps(std))
+        bad_time["stages"][3]["start_time_ps"] += 0.5
+        with self.assertRaises(ValueError):
+            amorphous.validate_protocol(bad_time)
+        bad_steps = json.loads(json.dumps(std))
+        bad_steps["stages"][0]["steps"] += 1
+        with self.assertRaises(ValueError):
+            amorphous.validate_protocol(bad_steps)
+        # 工具：规划 + dry_run（不提交计算）
+        with tempfile.TemporaryDirectory(prefix="cb_am_plan_") as td:
+            ctrl = self._Dummy(td)
+            plan = tools.execute_tool(ctrl, "plan_amorphous_protocol", {"preset": "quick"})
+            self.assertTrue(plan["ok"], plan)
+            self.assertIn("Preparation", plan["message"])
+            self.assertIn("Melting (plateau)", plan["message"])
+            self.assertEqual(plan["data"]["protocol"]["total_steps"], 2600)
+            bad = tools.execute_tool(ctrl, "plan_amorphous_protocol", {"preset": "standard", "melting_temperature": 500})
+            self.assertFalse(bad["ok"])
+            ctrl.new_document(cu_bulk(), "Cu bulk", meta={}, dirty=False)
+            dry = tools.execute_tool(ctrl, "build_amorphous_structure", {
+                "preset": "custom", "durations_ps": [0.002, 0.004, 0.002, 0.004, 0.002],
+                "timestep_fs": 1.0, "ramp_chunks": 2, "dry_run": True,
+            })
+            self.assertTrue(dry["ok"], dry)
+            self.assertTrue(dry["data"]["dry_run"])
+            self.assertEqual(dry["data"]["protocol"]["total_steps"], 14)
+            self.assertTrue((Path(td) / "amorphous_run").is_dir())
+            poscar = next((Path(td) / "amorphous_run").rglob("POSCAR"))
+            self.assertTrue(poscar.is_file())
+
+    def test_chgnet_tools_registration_defaults_and_queue(self):
+        import time as _time
+        from unittest.mock import patch
+        from app.agent import chgnet_tools, tools
+        from app.core import chgnet_jobs
+
+        schema = tools.TOOLS["chgnet_relax"].parameters["properties"]
+        self.assertIn("fmax", schema)
+        self.assertIn("0.05", schema["fmax"]["description"])
+        for name in ("chgnet_relax", "chgnet_bulk", "chgnet_single_point"):
+            self.assertIn(name, tools.TOOLS)
+            ok_plan, _ = __import__("app.agent.specialist_tools", fromlist=["tool_allowed"]).tool_allowed(name, "orchestrator", "plan")
+            self.assertFalse(ok_plan)
+        # 内置运行器存在且不引用外部 ChgNetCalculater 路径
+        core_dir = Path(__file__).resolve().parent.parent / "app" / "core"
+        for fn in ("chgnet_opt_runner.py", "chgnet_aimd_runner.py"):
+            src = (core_dir / fn).read_text(encoding="utf-8")
+            self.assertNotIn("ChgNetCalculater", src)
+            self.assertNotIn("D:\\software", src)
+            self.assertTrue((core_dir / fn).is_file())
+        opt_src = (core_dir / "chgnet_opt_runner.py").read_text(encoding="utf-8")
+        self.assertIn('default=0.05', opt_src)
+        # 工具默认参数：fmax=0.05 传入 start_opt
+        with tempfile.TemporaryDirectory(prefix="cb_chg_") as td:
+            ws = Path(td)
+            from app.core.io import write_structure
+
+            write_structure(cu_bulk(), ws / "POSCAR")
+            ctrl = self._Dummy(ws)
+            captured = {}
+            fake_job = type("J", (), {"id": "fake_job_1"})()
+
+            def fake_start_opt(workspace, input_path, **kwargs):
+                captured.update({"workspace": workspace, "input": str(input_path), **kwargs})
+                return fake_job
+
+            fake_status = {"ok": True, "job_id": "fake_job_1", "status": "queued", "kind": "relax",
+                           "title": "CHGNet 结构优化", "elapsed": 0.0, "work_dir": str(ws)}
+            with patch.object(chgnet_jobs, "start_opt", fake_start_opt), patch.object(chgnet_jobs.JOB_MANAGER, "status", lambda jid: dict(fake_status)):
+                r = tools.execute_tool(ctrl, "chgnet_relax", {"input": "POSCAR"})
+                self.assertTrue(r["ok"], r)
+                self.assertEqual(r["data"]["job_id"], "fake_job_1")
+                self.assertEqual(r["data"]["status"], "queued")
+                self.assertEqual(captured["mode"], "relax")
+                self.assertAlmostEqual(captured["fmax"], 0.05)
+                self.assertEqual(captured["max_steps"], 300)
+            # 输入非法
+            self.assertFalse(tools.execute_tool(ctrl, "chgnet_relax", {"input": "missing.vasp"})["ok"])
+            self.assertFalse(tools.execute_tool(ctrl, "chgnet_bulk", {"input": "POSCAR", "max_steps": 0})["ok"])
+            self.assertFalse(tools.execute_tool(ctrl, "chgnet_single_point", {"input": "../outside"})["ok"])
+        # 严格串行 FIFO 队列（用临时脚本模拟运行器）
+        with tempfile.TemporaryDirectory(prefix="cb_queue_") as td:
+            td_path = Path(td)
+            script = td_path / "fake_runner.py"
+            script.write_text(
+                "import sys, time, pathlib\n"
+                "tag, sleep_s, work = sys.argv[1], float(sys.argv[2]), sys.argv[3]\n"
+                "p = pathlib.Path(work); p.mkdir(parents=True, exist_ok=True)\n"
+                "(p / (tag + '_start.txt')).write_text(str(time.time()))\n"
+                "print('start', tag, flush=True)\n"
+                "time.sleep(sleep_s)\n"
+                "(p / (tag + '_end.txt')).write_text(str(time.time()))\n"
+                "print('end', tag, flush=True)\n",
+                encoding="utf-8",
+            )
+            work = td_path / "work"
+            manager = chgnet_jobs.ChgnetJobManager()
+            job1 = chgnet_jobs.ChgnetJob(id="job1", kind="relax", title="t1", work_dir=str(work), argv=["a", "0.25", str(work)],
+                                         script=str(script), log_path=str(td_path / "j1.log"))
+            job2 = chgnet_jobs.ChgnetJob(id="job2", kind="bulk", title="t2", work_dir=str(work), argv=["b", "0.10", str(work)],
+                                         script=str(script), log_path=str(td_path / "j2.log"))
+            manager.submit(job1)
+            manager.submit(job2)
+            self.assertEqual(manager.wait("job1", 10.0).get("status"), "done")
+            self.assertEqual(manager.wait("job2", 10.0).get("status"), "done")
+            start1 = float((work / "a_start.txt").read_text())
+            end1 = float((work / "a_end.txt").read_text())
+            start2 = float((work / "b_start.txt").read_text())
+            self.assertGreaterEqual(start2 + 0.005, end1)  # 第二任务在第一个结束后才启动
+
+    def test_run_bat_uses_crlf_and_launchers_ok(self):
+        root = Path(__file__).resolve().parent.parent
+        for name in ("run.bat", "run_debug.bat"):
+            raw = (root / name).read_bytes()
+            self.assertIn(b"\r\n", raw)
+            self.assertNotIn(b"\n", raw.replace(b"\r\n", b""), f"{name} 含 LF-only 行尾（cmd.exe 会解析错乱）")
+        bat = (root / "run.bat").read_text(encoding="utf-8")
+        self.assertIn("main.py", bat)
+        self.assertIn("start", bat)
+        self.assertNotIn("/D \"%ROOT%\"", bat)
 
 
 if __name__ == "__main__":

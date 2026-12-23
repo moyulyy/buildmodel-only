@@ -79,6 +79,17 @@ TOOL_DISPLAY_NAMES: dict[str, str] = {
     "mp_library_info": "查看 MP 晶体库",
     "mp_search": "检索 MP 晶体库",
     "mp_import_cif": "导出并打开 MP CIF",
+    "cod_search": "COD 在线检索晶体",
+    "cod_import_cif": "下载并打开 COD CIF",
+    "local_structure_library_info": "查看本地补充结构库",
+    "local_structure_search": "检索本地补充结构库",
+    "local_structure_import": "导入本地补充结构",
+    "convert_structure": "结构格式转换",
+    "chgnet_relax": "CHGNet 结构弛豫",
+    "chgnet_bulk": "CHGNet 体相变胞优化",
+    "chgnet_single_point": "CHGNet 单点能计算",
+    "plan_amorphous_protocol": "规划非晶 AIMD 协议",
+    "build_amorphous_structure": "构建非晶结构（五段 AIMD）",
 }
 
 # 需要在参数摘要中优先展示的键（按顺序）
@@ -89,6 +100,8 @@ _SUMMARY_KEYS = (
     "nimages", "method", "kind", "up", "dn", "match_index", "path", "out_dir", "density", "n_water",
     "titles", "indices", "keep_current", "close_all", "close_current",
     "input", "material_id", "cell", "query", "doc", "other", "reference", "systems", "paths", "dry_run", "mode",
+    "cod_id", "id", "output", "output_format", "target_format", "preset", "durations_ps", "fmax", "max_steps",
+    "melting_temperature", "timestep_fs", "source", "elements", "formula", "category",
 )
 
 
@@ -949,6 +962,8 @@ class WelcomeBlock(QFrame):
                 f"当前模型：<b>{html.escape(model_name)}</b>。我是专注建模与审查的主控智能体：可完成 <b>晶体获取 / 切面扩胞 / 吸附 / 异质结 / NEB 插点 / 模型审查 / 计算路径构建</b>，并展示思考与每次工具调用、实时更新 3D 视图。",
                 "• <b>表面建模</b>：从 MP-CIF 库取 Cu 体相 CIF，切 Cu(111) 4×4（真空 18 Å，固定底部 2 层），在中心位点吸附一个 CO 并审查模型",
                 "• <b>模型审查</b>：核查间距/重叠、成键与键长、吸附物内部键角、锚定接触与位点一致性、吸附约束（a/b ≥ 10 Å、真空 ≥ 15 Å、镜像距离 > 5 Å）、固定原子等；也可做几何测量、成键分析、对称性分析与结构对比",
+                "• <b>数据检索与格式转换</b>：MP 库没有的 CIF 可用 COD 在线检索（cod_search → cod_import_cif）或本地补充库（CoRE-COFs / Crystal_structures：local_structure_search → local_structure_import）；convert_structure 支持 CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB 互转",
+                "• <b>CHGNet 与非晶</b>：chgnet_relax / chgnet_bulk（默认 fmax=0.05 eV/Å）/ chgnet_single_point 三个内置计算器工具；非晶构建智能体按五段首尾连接熔融-淬火 AIMD 协议（Preparation → Melting → Melting plateau → Quenching → Equilibration）构建非晶结构，参数严格校验",
                 "• <b>计算路径构建</b>：按 task-files/<结构>[/ads_<物种>]/relax 规范一次性批量创建并核验计算目录",
                 "• <b>默认计划模式</b>：当前默认在「计划」模式（只读），我会先输出泳道流程图（横轴=次序、纵轴=智能体/工具）与分步方案；最后一个流程图会悬浮在会话框右上角追踪进度；方案确定后回复 <b>「确认执行」</b> 会自动切到执行模式并按最终方案连续执行（也可点输入区左下角「执行」手动切换）",
                 "点击「思考过程」「工具调用」卡片可展开 / 收起细节；生成过程中可随时点「停止」。",

@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
+from ..agent import chgnet_tools
 from ..agent import llm as llm_client
 from ..agent import offline, prompts, specialist_tools, workflow_progress
 from ..agent.tools import execute_tool, openai_tools, tool_result_for_llm
@@ -249,7 +250,8 @@ def _sanitize_tool_result(result: dict[str, Any]) -> dict[str, Any]:
 # 会写入/改变工作区文件的工具（仅这些工具完成后刷新左侧目录树，避免只读工具也触发文件树重建）
 WORKSPACE_CHANGING_TOOLS = {
     "save_structure", "create_directory", "create_directories", "build_calculation_paths", "mp_import_cif",
-    "capture_viewer_screenshot",
+    "capture_viewer_screenshot", "cod_import_cif", "local_structure_import", "convert_structure",
+    "chgnet_relax", "chgnet_bulk", "chgnet_single_point", "build_amorphous_structure",
 }
 # 会创建/修改结构文档的工具：回合结束时若尚未调用 audit_model，会自动补做一次模型审查
 MODELING_TOOLS = {
@@ -410,6 +412,12 @@ class ChatPanel(QWidget):
         self._empty_response_retry_count = 0
         self._tool_calls_batch: list[dict[str, Any]] = []
         self._round_images: list[dict[str, Any]] = []
+        # 异步 CHGNet 任务等待（严格串行后台任务；QTimer 轮询状态，界面保持可操作）
+        self._pending_tool: dict[str, Any] | None = None
+        self._pending_timer = QTimer(self)
+        self._pending_timer.setInterval(300)
+        self._pending_timer.timeout.connect(self._on_pending_timer)
+        self._pending_ui_last = 0.0
         # 流式正文渲染节流（避免每个 token 都重排 Markdown 导致卡顿）
         self._content_render_pending = ""
         self._content_render_timer = QTimer(self)
@@ -733,6 +741,8 @@ class ChatPanel(QWidget):
             self._progress_ui_timer.stop()
             self._update_progress_ui()
             self._status.setVisible(False)
+            self._pending_tool = None
+            self._pending_timer.stop()
             self._content_render_pending = ""
             self._content_render_timer.stop()
             self._tool_notify_timer.stop()
@@ -852,7 +862,7 @@ class ChatPanel(QWidget):
             if self._mode == "plan":
                 self.input.setPlaceholderText("计划模式（只读）：描述目标（可 @路径 引用文件、拖拽/粘贴图像）→ 输出方案/流程图；回复「确认执行」自动执行…")
             else:
-                self.input.setPlaceholderText("描述建模目标（@路径 引用文件、拖拽/粘贴图像）；例如：切 Cu(111) 4×4 slab 加 CO，固定底部 2 层并审查模型…")
+                self.input.setPlaceholderText("描述建模目标（@路径 引用文件、拖拽/粘贴图像）；例如：切 Cu(111) 4×4 slab 加 CO 并审查 / COD 检索 TiO2 CIF / 转成 XSD / CHGNet 弛豫 / 构建非晶…")
 
     def _widget_from_event(self, ev: dict[str, Any], progress_workflow: dict[str, Any] | None = None) -> QWidget | None:
         kind = ev.get("type")
@@ -964,6 +974,8 @@ class ChatPanel(QWidget):
             self._thinking_timer.stop()
             self._content_render_timer.stop()
             self._tool_notify_timer.stop()
+            self._pending_timer.stop()
+            self._pending_tool = None
         except Exception:
             pass
         super().closeEvent(event)
@@ -1098,6 +1110,8 @@ class ChatPanel(QWidget):
         self._session_render_token += 1
         self._history.clear()
         self._events.clear()
+        self._pending_tool = None
+        self._pending_timer.stop()
         self._reset_content_render()
         self._thinking_pending = ""
         self._thinking_timer.stop()
@@ -1217,6 +1231,8 @@ class ChatPanel(QWidget):
         self._turn_execution_intent = False
         self._auto_continue_count = 0
         self._empty_response_retry_count = 0
+        self._pending_tool = None
+        self._pending_timer.stop()
         self._content_render_pending = ""
         self._content_render_timer.stop()
         settings = getattr(self.controller, "settings", {})
@@ -1775,6 +1791,20 @@ class ChatPanel(QWidget):
                 tool_result = execute_tool(self.controller, name, args)
             except Exception as exc:  # noqa: BLE001
                 tool_result = {"ok": False, "message": f"工具执行异常：{type(exc).__name__}: {exc}"}
+            # CHGNet 计算 / 非晶构建为后台串行任务：若返回 job_id 且仍在排队/运行，则用 QTimer 异步轮询直至完成
+            if name in chgnet_tools.ASYNC_CHGNET_TOOLS and isinstance(tool_result, dict) and tool_result.get("ok"):
+                data = tool_result.get("data") if isinstance(tool_result.get("data"), dict) else {}
+                job_id = str(data.get("job_id") or "")
+                state = str(data.get("status") or "")
+                if job_id and state in ("queued", "running"):
+                    self._pending_tool = {
+                        "idx": idx, "call": call, "name": name, "args": args, "block": block,
+                        "job_id": job_id, "t0": t0, "title": str(data.get("title") or name),
+                    }
+                    self._pending_ui_last = 0.0
+                    self._pending_timer.start()
+                    self._update_pending_status(force=True)
+                    return
             self._finish_tool_call(idx, call, name, args, tool_result, block, t0)
             idx += 1
         self._finish_tool_batch()
@@ -1872,6 +1902,87 @@ class ChatPanel(QWidget):
             return
         self._trim_history()
         self._start_round()
+
+    def _update_pending_status(self, force: bool = False) -> None:
+        pending = self._pending_tool
+        if not pending:
+            return
+        now = time.perf_counter()
+        if not force and now - self._pending_ui_last < 0.8:
+            return
+        self._pending_ui_last = now
+        job_id = str(pending.get("job_id") or "")
+        try:
+            prog = chgnet_tools.job_progress(job_id)
+        except Exception:
+            prog = {}
+        state = str(prog.get("status") or "")
+        state_cn = {"queued": "排队中", "running": "运行中", "done": "已完成", "failed": "失败", "cancelled": "已取消"}.get(state, state or "运行中")
+        elapsed = float(prog.get("elapsed") or (now - float(pending.get("t0") or now)))
+        tail = str(prog.get("tail") or "").strip()
+        tail_line = ""
+        if tail:
+            lines = [ln.strip() for ln in tail.splitlines() if ln.strip()]
+            if lines:
+                tail_line = " · " + (" ".join(lines[-1].split())[:90])
+        title = str(prog.get("title") or pending.get("title") or pending.get("name") or "CHGNet 任务")
+        self._status.setVisible(True)
+        self._status.setText(f"⏳ {title} `{job_id}`：{state_cn}（{elapsed:.0f}s）{tail_line}；界面可正常操作，可点「停止」结束等待")
+
+    def _on_pending_timer(self) -> None:
+        pending = self._pending_tool
+        if pending is None:
+            self._pending_timer.stop()
+            return
+        if not self._busy:
+            self._pending_timer.stop()
+            self._pending_tool = None
+            return
+        job_id = str(pending.get("job_id") or "")
+        status = chgnet_tools.poll_async_job(job_id)
+        if status is None:
+            self._update_pending_status()
+            return
+        self._pending_timer.stop()
+        self._pending_tool = None
+        try:
+            result = chgnet_tools.format_job_status(self.controller, status)
+        except Exception as exc:  # noqa: BLE001
+            result = {"ok": False, "message": f"读取 CHGNet 任务结果失败：{exc}"}
+        now = time.perf_counter()
+        self._finish_tool_call(
+            int(pending.get("idx") or 0), pending.get("call") or {}, str(pending.get("name") or ""),
+            pending.get("args") or {}, result, pending.get("block"), float(pending.get("t0") or now),
+        )
+        self._run_tool_at(int(pending.get("idx") or 0) + 1)
+
+    def _cancel_pending_wait(self) -> None:
+        pending = self._pending_tool
+        self._pending_timer.stop()
+        self._pending_tool = None
+        if not pending:
+            return
+        job_id = str(pending.get("job_id") or "")
+        message = (
+            f"已停止等待 CHGNet 任务 {job_id}（任务仍在后台串行队列中运行/排队；"
+            "可稍后查看原输入结构所在目录的输出文件，或重新提交/打开结果）。"
+        )
+        result = {"ok": False, "message": message}
+        idx = int(pending.get("idx") or 0)
+        self._finish_tool_call(
+            idx, pending.get("call") or {}, str(pending.get("name") or ""),
+            pending.get("args") or {}, result, pending.get("block"), float(pending.get("t0") or time.perf_counter()),
+        )
+        calls = list(self._tool_calls_batch or [])
+        for j in range(idx + 1, len(calls)):
+            call = calls[j]
+            call_id = str(call.get("id") or f"call_{self._turn_rounds}_{j}")
+            self._history.append({
+                "role": "tool", "tool_call_id": call_id,
+                "content": "用户已停止本轮生成，该工具调用未执行。",
+            })
+        self._tool_calls_batch = []
+        self._round_images = []
 
     def _should_auto_continue(self, final_text: str) -> bool:
         if self._mode != "execute" or not self._busy:
@@ -2001,6 +2112,8 @@ class ChatPanel(QWidget):
                 parts.append(f"{self._turn_rounds} 轮")
             text = "  ·  ".join(parts)
             self._add_widget(TurnFooter(text), event={"type": "footer", "text": text})
+        self._pending_timer.stop()
+        self._pending_tool = None
         self._flush_thinking()
         self._reset_content_render()
         self._tool_notify_timer.stop()
@@ -2017,6 +2130,12 @@ class ChatPanel(QWidget):
         self._notify_changed()
 
     def _stop_generation(self) -> None:
+        if self._pending_tool is not None:
+            self._cancel_pending_wait()
+            msg = "已停止等待 CHGNet 任务（任务仍在后台串行队列中运行/排队，可稍后查看输出文件）"
+            self._add_widget(NoticeBlock(msg, "warning"), event={"type": "notice", "text": msg, "kind": "warning"})
+            self._finish_turn("已停止")
+            return
         if self._worker is not None and self._worker.isRunning():
             self._worker.cancel()
             self._status.setVisible(True)

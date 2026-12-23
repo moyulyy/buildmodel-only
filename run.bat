@@ -5,9 +5,8 @@ set "ROOT=%~dp0"
 cd /d "%ROOT%"
 
 rem ---------------------------------------------------------------------------
-rem  Catalyst Builder Agent (Moxing Zhushou) - Windows launcher (local PySide6 desktop GUI)
+rem  Catalyst Builder Agent (Moxing Zhushou) - Windows launcher
 rem  Priority: BUILDMODEL_PYTHON > .venv > chem_env > PATH
-rem  Prefer pythonw.exe so no console window stays open.
 rem ---------------------------------------------------------------------------
 set "PY="
 if defined BUILDMODEL_PYTHON set "PY=%BUILDMODEL_PYTHON%"
@@ -35,7 +34,6 @@ if not defined PY (
   exit /b 1
 )
 
-rem If only python.exe was found, switch to its sibling pythonw.exe when available.
 if /i "%PY:~-10%"=="python.exe" if exist "%PY:~0,-10%pythonw.exe" set "PY=%PY:~0,-10%pythonw.exe"
 
 if not exist "%ROOT%main.py" (
@@ -44,6 +42,6 @@ if not exist "%ROOT%main.py" (
   exit /b 1
 )
 
-start "建模助手" /D "%ROOT%" "%PY%" "%ROOT%main.py" %*
+start "建模助手" "%PY%" "%ROOT%main.py" %*
 endlocal
 exit /b 0

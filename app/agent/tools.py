@@ -1225,3 +1225,5 @@ def t_write_neb(controller, args):
 # Register specialist & modeling analysis tools (workflow / path dirs / MP-CIF / geometry / audit helpers)
 from . import specialist_tools  # noqa: E402,F401
 from . import modeling_tools  # noqa: E402,F401
+from . import chgnet_tools  # noqa: E402,F401
+from . import data_tools  # noqa: E402,F401

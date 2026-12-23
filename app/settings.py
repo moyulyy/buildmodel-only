@@ -24,15 +24,16 @@ AGENT_SPECS: dict[str, dict[str, Any]] = {
         "max_tokens": 8192,
         "max_tool_rounds": 1000,
         "tools": (
-            "全部建模与审查工具（MP-CIF 取体相 / 切晶面 / 超胞 / 晶格编辑 / 吸附位点与吸附物 / "
-            "原子增删改查 / 固定与切分 / 平移旋转 / 折叠晶胞 / 分子生成 / 异质结与晶格匹配 / NEB 插点 / 水盒子 / "
-            "模型审查 / 吸附体系约束检查 / 几何测量 / 成键分析 / 对称性分析 / 结构对比 / slab 指标 / "
-            "3D 截图 / 流程图 / 计算路径目录（task-files/））"
+            "全部建模、审查与数据工具（MP-CIF 取体相 / COD 在线检索 / 本地补充结构库 / 格式互转（CIF·POSCAR·XSD·CAR·XYZ·PDB）/ "
+            "切晶面 / 超胞 / 晶格编辑 / 吸附位点与吸附物 / 原子增删改查 / 固定与切分 / 平移旋转 / 折叠晶胞 / 分子生成 / "
+            "异质结与晶格匹配 / NEB 插点 / 水盒子 / 模型审查 / slab 指标 / 成键分析 / 对称性 / 几何测量 / 结构对比 / "
+            "CHGNet 弛豫·体相优化·单点能 / 五段非晶熔融-淬火 AIMD / 3D 截图 / 流程图 / 计算路径目录（task-files/））"
         ),
         "prompt_note": (
-            "统一主控建模智能体提示词：以「MP-CIF 取体相 → 切面/扩胞/固定/吸附 → 模型审查 → 保存 → 路径目录」为标准建模流程；"
-            "强调吸附体系硬性约束（a/b ≥ 10 Å、真空 ≥ 15 Å、镜像距离 > 5 Å）、有依赖的建模调用按顺序执行、"
-            "建完模型必须审查并修复 ❌ 问题；计划模式只读并用 present_workflow 输出泳道流程图。"
+            "统一主控建模智能体提示词：以「MP-CIF / COD / 本地补充库取体相 → 格式互转 → 切面/扩胞/固定/吸附 → "
+            "模型审查 → 保存 → 路径目录」为标准建模流程；本地 MP 找不到 CIF 时使用 COD 在线检索或本地补充库；"
+            "三个 CHGNet 工具（relax 默认 fmax=0.05 / bulk / single_point）串行后台执行；非晶构建采用五段首尾连接熔融-淬火 AIMD 协议并严格校验参数；"
+            "强调吸附体系硬性约束（a/b ≥ 10 Å、真空 ≥ 15 Å、镜像距离 > 5 Å）、建完模型必须审查并修复 ❌ 问题；计划模式只读并用 present_workflow 输出泳道流程图。"
         ),
     },
     "molecule": {
@@ -78,6 +79,28 @@ AGENT_SPECS: dict[str, dict[str, Any]] = {
         "max_tool_rounds": 1000,
         "tools": "get_directory_tree / create_directory / create_directories / check_path_exists（只读目录树、递归创建单个或批量目录、路径存在性检查；所有路径限制在根目录内）",
         "prompt_note": "使用 Sci-Circle 路径规划助手提示词：task-files/<structure>/relax、task-files/<structure>/ads_<species>/relax 及与 relax 同级的电子结构/频率子目录规范（不创建 0.model/，不使用 1.job/）；先查目录树 → 输出路径树 → 创建目录（可批量）→ 逐一 check 核验。",
+    },
+    "cod": {
+        "name": "COD 检索智能体",
+        "desc": "使用 Crystallography Open Database（https://qiserver.ugr.es/cod/search.html）在线检索并下载 CIF，用于寻找 MP-CIF 本地库找不到的晶体结构；同时可使用本地补充结构库（CoRE-COFs_1242-v7.0 / Crystal_structures-master）与结构格式互转。",
+        "model": "",
+        "reasoning_effort": "high",
+        "temperature": 0.2,
+        "max_tokens": 8192,
+        "max_tool_rounds": 30,
+        "tools": "cod_search / cod_import_cif / local_structure_library_info / local_structure_search / local_structure_import / convert_structure / mp_search / mp_import_cif",
+        "prompt_note": "当用户需要的晶体不在本地 MP-CIF 晶体库（或 mp_search 无匹配）时，优先用 cod_search 在线检索 COD（COD ID / 化学式 / 元素组合 / 名称 / 空间群 / DOI；化学式自动尝试 Hill 记法并回退文本检索），再用 cod_import_cif 下载 CIF 到 cod_cif/ 并打开；COF/MOF/已知无机晶体可同时检索本地补充库（CoRE-COFs_1242-v7.0、Crystal_structures-master）并导入；需要其他格式时用 convert_structure 在 CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB 间转换。只使用检索到的真实 CIF，不编造 COD 编号或结构。",
+    },
+    "amorphous": {
+        "name": "非晶构建智能体",
+        "desc": "基于 CHGNet AIMD 五段首尾连接熔融-淬火协议构建非晶结构：Preparation（低温准备）→ Melting（升温熔化）→ Melting plateau（高温熔化平台）→ Quenching（淬火降温）→ Equilibration（低温平衡）；严格校验温度/时间/步数连续性并逐段延续原子速度。",
+        "model": "",
+        "reasoning_effort": "high",
+        "temperature": 0.2,
+        "max_tokens": 8192,
+        "max_tool_rounds": 30,
+        "tools": "plan_amorphous_protocol / build_amorphous_structure / chgnet_relax / chgnet_bulk / chgnet_single_point / inspect_slab / audit_model / open_structure / compare_structures",
+        "prompt_note": "参考非晶形成动力学与热力学：高温下原子动能高、相互作用相对较弱、体系高度无序；快速冷却时原子来不及按晶格有序排列，无序状态被迅速冻结形成非晶。按示意图 5 段首尾连接协议仔细设置参数：Preparation 低温恒温、Melting 线性升温至熔化温度（高于熔点，默认 1500 K 需按材料调整）、Melting plateau 高温平台使晶格记忆充分熔化、Quenching 线性降温淬火（速率越快越易玻璃化）、Equilibration 低温平衡；相邻段必须温度首尾连接（前段结束温度=后段起始温度）且每段直接以上一段最终原子位置/晶胞/速度（momenta）为初态不重置；时间轴/步数连续累计，每段 steps×timestep=duration，timestep 对含 H 体系建议 ≤1 fs；先用 plan_amorphous_protocol 校验参数并向用户说明总时长/总步数与耗时（可用 preset=quick 测试，image 为 260 ps 完整示意时间轴，standard 为 26 ps 比例缩放版）；build_amorphous_structure 支持 dry_run 规划；完成后 open_structure 打开 CONTCAR_amorphous 并审查，必要时报告能量/温度/连续性校验结果。",
     },
 }
 
