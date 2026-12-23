@@ -2572,5 +2572,221 @@ class TestV23AdsorbateTopology(unittest.TestCase):
             self.assertEqual([s["status"] for s in tracker.steps], ["done", "done", "done"])
 
 
+class TestV24Optimizations(unittest.TestCase):
+    """v2.4 优化：化学优先级/单点方位角采样、图同构模板校验、对称性精确去重、多吸附物校验、更多表面回归。"""
+
+    @staticmethod
+    def _slab(cu, hkl=(1, 1, 1), size=4):
+        res = surface.cleave(cu, hkl, thickness=8.0, vacuum=18.0, supercell=(size, size))
+        return ops.center_slab(ops.align_normal_to_z(res["slabs"][0]["atoms"]))
+
+    def test_graph_isomorphism_and_template_connectivity(self):
+        from app.core import topology
+
+        path = [[1], [0, 2], [1, 3], [2]]
+        star = [[1, 2, 3], [0], [0], [0]]
+        ok_is, mapping = topology.graph_isomorphic(["C"] * 4, path, ["C"] * 4, path)
+        self.assertTrue(ok_is)
+        self.assertEqual(sorted(mapping), [0, 1, 2, 3])
+        self.assertEqual(sorted(mapping.values()), [0, 1, 2, 3])
+        # 同为 C4、同为 3 条键但连接关系不同（路径 vs 星形）：图同构必须识别为不一致
+        self.assertFalse(topology.graph_isomorphic(["C"] * 4, path, ["C"] * 4, star)[0])
+        # 元素标签不同也不可同构
+        self.assertFalse(topology.graph_isomorphic(["C"] * 4, path, ["C", "C", "N", "C"], path)[0])
+        # 三元环路径/边数差异与元素标签匹配检查
+        path2 = [[1], [0, 2], [1]]
+        triangle = [[1, 2], [0, 2], [0, 1]]
+        self.assertFalse(topology.graph_isomorphic(["C", "O", "C"], path2, ["C", "C", "O"], triangle)[0])
+        self.assertTrue(topology.graph_isomorphic(["O", "C", "C"], path2, ["C", "C", "O"], [[1], [0, 2], [1]])[0])
+        # 正常 COOH 吸附：模板图同构通过并记录最大键长偏差
+        slab = self._slab(cu_bulk())
+        good, info = adsorb.add_adsorbate(slab, "COOH", site="ontop", site_index=0, height=2.0)
+        res = topology.validate_adsorbate_topology(good, info["added_indices"], species="COOH")
+        self.assertTrue(res["ok"], res["errors"])
+        tpl = res["metrics"]["template"]
+        self.assertTrue(tpl["graph_isomorphic"])
+        self.assertIsNotNone(tpl["max_bond_length_deviation"])
+        self.assertLess(tpl["max_bond_length_deviation"], 0.3)
+        # 拉断一根内部键：模板图同构失败
+        ads_idx = info["added_indices"]
+        broken = good.copy()
+        # 找到任意一根 O-H 或 C-O 键拉长
+        dmat = broken.get_all_distances(mic=False)
+        pair = None
+        for ii in range(len(ads_idx)):
+            for jj in range(ii + 1, len(ads_idx)):
+                i, j = ads_idx[ii], ads_idx[jj]
+                if 0.5 < dmat[i, j] < 1.8:
+                    pair = (i, j)
+                    break
+            if pair:
+                break
+        self.assertIsNotNone(pair)
+        i, j = pair
+        vec = broken.positions[j] - broken.positions[i]
+        broken.positions[j] += 1.2 * vec / max(float(np.linalg.norm(vec)), 1e-9)
+        res_b = topology.validate_adsorbate_topology(broken, ads_idx, species="COOH")
+        self.assertFalse(res_b["ok"])
+        self.assertTrue(any(("成键拓扑" in e or "连接关系" in e) for e in res_b["errors"]), res_b["errors"])
+
+    def test_symmetry_aware_dedupe_and_orientation_sampling(self):
+        from app.core import adsorption_builder, topology
+
+        slab = self._slab(cu_bulk())
+        site_info = adsorption_builder.find_inequivalent_sites(slab)
+        sym_ops = site_info["_symmetry_ops"]
+        ontop = [s for s in site_info["sites"] if s["type"] == "ontop"]
+        # 两个对称等价的 ontop 位点（仅差晶格平移）→ 描述符相同，空间对称匹配后确认为同一种构型
+        a1, i1 = adsorb.add_adsorbate(slab, "CO", frac_position=ontop[0]["frac"], height=2.0, orient="auto", anchor=0)
+        a2, i2 = adsorb.add_adsorbate(slab, "CO", frac_position=ontop[1]["frac"], height=2.0, orient="auto", anchor=0)
+        d1 = topology.adsorption_descriptor(a1, i1["added_indices"])
+        d2 = topology.adsorption_descriptor(a2, i2["added_indices"])
+        self.assertTrue(topology.configs_are_duplicates(d1, d2, tol=0.25))
+        rmsd = topology.adsorbate_spatial_rmsd(a1, i1["added_indices"], a2, i2["added_indices"], sym_ops=sym_ops)
+        self.assertLess(rmsd, 0.05)
+        self.assertTrue(topology.structures_are_duplicates(
+            a1, i1["added_indices"], a2, i2["added_indices"], desc_a=d1, desc_b=d2, tol=0.25, sym_ops=sym_ops,
+        ))
+        # COOH 单位点方位角采样 0/90°：同一位点/锚定原子应出现不同方位角构型，且精确判定不把它们误合并
+        res = adsorption_builder.enumerate_adsorption_configurations(
+            slab, "COOH", modes="single", azimuth_angles="0,90", max_models=24,
+        )
+        cands = res["candidates"]
+        self.assertGreaterEqual(len(cands), 12)
+        az_values = {float(c.get("azimuth_deg") or 0.0) for c in cands}
+        self.assertEqual(az_values, {0.0, 90.0})
+        self.assertIn("recommended", {c.get("priority") for c in cands})
+        self.assertIn("extended", {c.get("priority") for c in cands})
+        grouped: dict[tuple, list[int]] = {}
+        for idx, c in enumerate(cands):
+            key = (tuple(c.get("anchor_atoms") or []), tuple(c.get("site_labels") or []))
+            grouped.setdefault(key, []).append(idx)
+        pair_ok = False
+        for key, idxs in grouped.items():
+            az_map: dict[float, int] = {}
+            for idx in idxs:
+                az_map[float(cands[idx].get("azimuth_deg") or 0.0)] = idx
+            if 0.0 in az_map and 90.0 in az_map:
+                ia, ib = az_map[0.0], az_map[90.0]
+                ca, cb = cands[ia], cands[ib]
+                da = topology.adsorption_descriptor(res["structures"][ia], ca["adsorbate_indices"])
+                db = topology.adsorption_descriptor(res["structures"][ib], cb["adsorbate_indices"])
+                self.assertFalse(topology.structures_are_duplicates(
+                    res["structures"][ia], ca["adsorbate_indices"], res["structures"][ib], cb["adsorbate_indices"],
+                    desc_a=da, desc_b=db, tol=0.25, sym_ops=sym_ops,
+                ))
+                r = topology.adsorbate_spatial_rmsd(
+                    res["structures"][ia], ca["adsorbate_indices"], res["structures"][ib], cb["adsorbate_indices"],
+                    sym_ops=sym_ops,
+                )
+                self.assertGreater(r, 0.25)
+                pair_ok = True
+                break
+        self.assertTrue(pair_ok, "应至少有一组同锚定原子/同位点在 0° 与 90° 方位角下均生成构型")
+        # 所有候选都带化学优先级评分，且推荐构型优先排在前面
+        for c in cands:
+            self.assertIn(c.get("priority"), ("recommended", "extended"))
+            self.assertIsNotNone(c.get("chemistry_score"))
+        # 最小化学评分：包含默认锚定原子且无拓扑警告/合理高度 → 应为 recommended
+        canon = [c for c in cands if c.get("anchor_atoms") == [1] and c.get("site_labels") == ["ontop"]]
+        self.assertTrue(canon)
+        self.assertEqual(canon[0]["priority"], "recommended")
+
+    def test_multi_adsorbate_topology_validation(self):
+        from app.agent import tools
+
+        slab = self._slab(cu_bulk())
+        out1, info1 = adsorb.add_adsorbate(slab, "CO", site="ontop", site_index=0, height=2.0)
+        entry1 = {
+            "name": "CO", "formula": "CO", "added_indices": list(info1["added_indices"]), "n_added": len(info1["added_indices"]),
+            "site_label": info1["site"]["label"], "site_frac": info1["site"]["frac"], "height": 2.0, "anchor_element": "C",
+        }
+        fcc = adsorb.filter_sites(adsorb.find_adsorption_sites(slab), "fcc")
+        out2, info2 = adsorb.add_adsorbate(
+            out1, "CO", site="fcc", site_index=len(fcc) // 2, height=2.0, exclude_indices=info1["added_indices"],
+        )
+        adsorb.remap_adsorbate_indices([entry1], info2["index_map"])
+        entry2 = {
+            "name": "CO", "formula": "CO", "added_indices": list(info2["added_indices"]), "n_added": len(info2["added_indices"]),
+            "site_label": info2["site"]["label"], "site_frac": info2["site"]["frac"], "height": 2.0, "anchor_element": "C",
+        }
+        with tempfile.TemporaryDirectory(prefix="cb_multi_ads_") as td:
+            ctrl = TestV21Features._Dummy(Path(td))
+            meta = {"kind": "adsorption", "adsorbates": [entry1, entry2], "adsorbate": entry2}
+            ctrl.new_document(out2, "Cu111+2CO", dirty=False, kind="adsorption", meta=meta)
+            r = tools.execute_tool(ctrl, "analyze_structure_topology", {"species": "CO"})
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(len(r["data"].get("adsorbate_groups") or []), 2)
+            self.assertEqual(len(r["data"].get("adsorption_groups") or []), 2)
+            self.assertIn("多吸附物联合", r["message"])
+            self.assertTrue(all(g.get("ok") for g in r["data"]["adsorption_groups"]))
+            inter = r["data"].get("inter_group_distances") or []
+            self.assertEqual(len(inter), 1)
+            self.assertFalse(inter[0]["too_close"])
+            # 把第二个吸附物移近到与第一个原子 ~0.6 Å：多吸附物联合校验必须报碰撞错误
+            clash = out2.copy()
+            g1 = list(entry1["added_indices"])
+            g2 = list(entry2["added_indices"])
+            cell = np.asarray(clash.cell.array, dtype=float)
+            frac = clash.get_scaled_positions(wrap=True)
+            best = None
+            for i in g1:
+                for j in g2:
+                    df = frac[j] - frac[i]
+                    df -= np.round(df)
+                    vec = df @ cell
+                    d = float(np.linalg.norm(vec))
+                    if best is None or d < best[0]:
+                        best = (d, i, j, vec)
+            dmin, ia, ib, vec = best
+            shift = (0.6 - dmin) * (vec / max(float(np.linalg.norm(vec)), 1e-9))
+            clash.positions[g2] += shift
+            ctrl.new_document(
+                clash, "Cu111+2CO clash", dirty=False, kind="adsorption",
+                meta={"kind": "adsorption", "adsorbates": [entry1, entry2], "adsorbate": entry2},
+            )
+            r_bad = tools.execute_tool(ctrl, "analyze_structure_topology", {"species": "CO"})
+            self.assertFalse(r_bad["ok"])
+            self.assertTrue(any("不同吸附物" in e for e in (r_bad["data"].get("errors") or [])), r_bad["data"].get("errors"))
+            self.assertIn("❌", r_bad["message"])
+
+    def test_complex_surfaces_cu110_pt111_alloy(self):
+        from app.core import adsorption_builder
+
+        # Cu(110)：ontop / bridge / hollow4（四重空位）
+        cu = cu_bulk()
+        cu110 = self._slab(cu, (1, 1, 0))
+        info110 = adsorption_builder.find_inequivalent_sites(cu110)
+        classes110 = {(c["type"], c["label"]): c for c in info110["inequivalent"]}
+        self.assertEqual(set(classes110), {("ontop", "ontop"), ("bridge", "bridge"), ("hollow", "hollow4")})
+        self.assertEqual(classes110[("bridge", "bridge")]["multiplicity"], 16)
+        self.assertEqual(classes110[("hollow", "hollow4")]["multiplicity"], 16)
+        res110 = adsorption_builder.enumerate_adsorption_configurations(cu110, "CO", max_models=8)
+        self.assertTrue(res110["candidates"])
+        labels110 = {lbl for c in res110["candidates"] for lbl in c["site_labels"]}
+        self.assertTrue({"ontop", "bridge", "hollow4"}.issubset(labels110), labels110)
+        for c, st in zip(res110["candidates"], res110["structures"]):
+            v = adsorption_builder.topology.validate_adsorbate_topology(st, c["adsorbate_indices"], species="CO")
+            self.assertTrue(v["ok"], (c["id"], v["errors"]))
+        # Pt(111)：不同金属晶格常数下的 spglib 位点与单/多位点遍历
+        pt = bulk("Pt", "fcc", a=3.924, cubic=True)
+        pt111 = self._slab(pt)
+        info_pt = adsorption_builder.find_inequivalent_sites(pt111)
+        labels_pt = {(c["type"], c["label"]) for c in info_pt["inequivalent"]}
+        self.assertEqual(labels_pt, {("ontop", "ontop"), ("bridge", "bridge"), ("hollow", "fcc"), ("hollow", "hcp")})
+        res_pt = adsorption_builder.enumerate_adsorption_configurations(pt111, "CO", max_models=12)
+        self.assertTrue(res_pt["candidates"])
+        self.assertTrue({"single", "multi"}.issubset({c["mode"] for c in res_pt["candidates"]}))
+        # 多元素/对称性破缺表面（Au 掺杂 Cu(111) 顶层）：不等效位点类增加，环境识别包含 Au 配位
+        doped = self._slab(cu).copy()
+        top_idx = max(range(len(doped)), key=lambda i: float(doped.positions[i, 2]))
+        doped[top_idx].symbol = "Au"
+        info_au = adsorption_builder.find_inequivalent_sites(doped)
+        self.assertGreater(len(info_au["inequivalent"]), 4)
+        self.assertLess(info_au["symmetry_operations"], 192)
+        environments = [tuple(c["environment"].get("coordinated_top_elements") or []) for c in info_au["inequivalent"]]
+        self.assertTrue(any("Au" in env for env in environments), environments)
+
+
 if __name__ == "__main__":
     unittest.main()

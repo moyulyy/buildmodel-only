@@ -11,6 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from .modeling_tools import _doc_meta, _resolve_doc
 from .tools import _bool, _float, _indices, _int, _s, fail, ok, tool
 from ..core import adsorption_builder, format_convert, topology
@@ -67,8 +69,8 @@ def _ws_dir(controller, raw: Any, default_rel: str) -> tuple[Path, str]:
     return path, rel.as_posix()
 
 
-def _meta_ads_indices(meta: dict[str, Any] | None, natoms: int) -> list[int]:
-    """从文档元数据读取全部吸附物原子的 0-based 下标。"""
+def _meta_adsorbate_groups(meta: dict[str, Any] | None, natoms: int) -> list[dict[str, Any]]:
+    """从文档元数据读取吸附物分组（每个吸附物条目一组，0-based 下标 + 名称/元数据）。"""
     meta = meta or {}
     entries: list[Any] = []
     raw_list = meta.get("adsorbates")
@@ -76,18 +78,33 @@ def _meta_ads_indices(meta: dict[str, Any] | None, natoms: int) -> list[int]:
         entries = list(raw_list)
     elif isinstance(meta.get("adsorbate"), dict):
         entries = [meta.get("adsorbate")]
-    found: set[int] = set()
+    groups: list[dict[str, Any]] = []
+    used: set[int] = set()
     for entry in entries:
         if not isinstance(entry, dict):
             continue
+        idxs: list[int] = []
         for value in entry.get("added_indices") or []:
             try:
                 idx = int(value)
             except (TypeError, ValueError):
                 continue
-            if 0 <= idx < natoms:
-                found.add(idx)
-    return sorted(found)
+            if 0 <= idx < natoms and idx not in used:
+                idxs.append(idx)
+        if idxs:
+            idxs.sort()
+            used.update(idxs)
+            groups.append({
+                "indices": idxs,
+                "name": entry.get("name") or entry.get("species") or entry.get("formula"),
+                "meta": entry,
+            })
+    return groups
+
+
+def _meta_ads_indices(meta: dict[str, Any] | None, natoms: int) -> list[int]:
+    """从文档元数据读取全部吸附物原子的 0-based 下标。"""
+    return sorted({i for g in _meta_adsorbate_groups(meta, natoms) for i in g["indices"]})
 
 
 def _substrate_from_doc(controller, target: Any = None):
@@ -302,7 +319,8 @@ def t_find_inequivalent_adsorption_sites(controller, args):
     "analyze_structure_topology",
     "计算结构的空间成键拓扑并校验空间合理性（只读）：基于共价半径与最小镜像构建三维周期/非周期成键图，输出键长统计、键角、配位数、"
     "连通分量、环秩、孤立原子、原子重叠/过近接触、最短间距以及置换不变的 WL 拓扑哈希；若指定吸附物（adsorbate_indices 或文档/候选文件自带的吸附物元数据），"
-    "进一步做吸附物空间拓扑校验：内部成键拓扑与孤立分子模板比对、内部键长/键角合理性、吸附物–表面成键接触与过短接触、是否穿入表面顶层等，"
+    "进一步做吸附物空间拓扑校验：内部成键拓扑与孤立分子模板做带元素标签的图同构比对（含键长偏差提示）、内部键长/键角合理性、吸附物–表面成键接触与过短接触、是否穿入表面顶层等；"
+    "文档带多个吸附物元数据时自动按吸附物分组联合校验（各组仅以真实基底为表面）并检查吸附物–吸附物间距离、碰撞/过近或可能成键，"
     "用于发现吸附结构/候选构型中的键长、键角、成键或碰撞 bug。输入可为当前/指定文档，或工作区内结构文件（如 enumerate_adsorption_configurations 保存的候选）。",
     {
         "type": "object",
@@ -335,32 +353,57 @@ def t_analyze_structure_topology(controller, args):
         if len(atoms) == 0:
             raise ValueError("结构为空")
         bond_factor = max(0.9, min(1.7, float(_float(args, "bond_factor", topology.BOND_FACTOR) or topology.BOND_FACTOR)))
-        ads_idx: list[int] | None = None
-        if args.get("adsorbate_indices") not in (None, ""):
-            ads_idx = _indices(args, "adsorbate_indices", len(atoms))
-            if ads_idx and any(i < 0 or i >= len(atoms) for i in ads_idx):
-                raise ValueError(f"adsorbate_indices 超出结构原子数（{len(atoms)}，1-based 序号）")
-        if not ads_idx:
-            if side_meta:
-                ads_idx = _sidecar_ads_indices(side_meta, len(atoms))
-            if not ads_idx and doc_meta:
-                ads_idx = _meta_ads_indices(doc_meta, len(atoms)) or None
-        species = _s(args, "species", "") or None
-        if not species:
-            species = side_meta.get("species_template") or side_meta.get("species") or None
+        user_species = _s(args, "species", "") or None
         atoms_text = _s(args, "atoms_text", "") or None
+        ads_groups: list[dict[str, Any]] = []
+        if args.get("adsorbate_indices") not in (None, ""):
+            ads_idx_explicit = _indices(args, "adsorbate_indices", len(atoms))
+            if ads_idx_explicit and any(i < 0 or i >= len(atoms) for i in ads_idx_explicit):
+                raise ValueError(f"adsorbate_indices 超出结构原子数（{len(atoms)}，1-based 序号）")
+            if ads_idx_explicit:
+                ads_groups = [{"indices": sorted(ads_idx_explicit), "name": None}]
+        if not ads_groups and side_meta:
+            idxs = _sidecar_ads_indices(side_meta, len(atoms))
+            if idxs:
+                ads_groups = [{"indices": idxs, "name": side_meta.get("species_template") or side_meta.get("species")}]
+        if not ads_groups and doc_meta:
+            ads_groups = _meta_adsorbate_groups(doc_meta, len(atoms))
+            if not ads_groups:
+                idxs = _meta_ads_indices(doc_meta, len(atoms))
+                if idxs:
+                    ads_groups = [{"indices": idxs, "name": None}]
+        side_species = side_meta.get("species_template") or side_meta.get("species") or None
+        species_list: list[str | None] = []
+        for g in ads_groups:
+            if len(ads_groups) == 1:
+                sp = user_species or g.get("name") or side_species
+            else:
+                sp = g.get("name") or user_species or side_species
+            species_list.append(str(sp) if sp else None)
+        ads_idx = sorted({i for g in ads_groups for i in g["indices"]}) if ads_groups else None
         topo = topology.compute_topology(atoms, bond_factor=bond_factor)
         compact = topology.compact_topology_summary(topo)
         ads_result: dict[str, Any] | None = None
+        multi_result: dict[str, Any] | None = None
         descriptor: dict[str, Any] | None = None
-        if ads_idx:
+        species: str | None = species_list[0] if species_list else None
+        if len(ads_groups) == 1 and ads_idx:
             ads_result = topology.validate_adsorbate_topology(
-                atoms, ads_idx, species=str(species) if species else None, atoms_text=atoms_text, topo=topo,
+                atoms, ads_idx, species=species, atoms_text=atoms_text, topo=topo,
             )
             descriptor = topology.adsorption_descriptor(atoms, ads_idx, topo=topo)
             valid_ok = bool(ads_result.get("ok"))
             errors = list(ads_result.get("errors") or [])
             warnings = list(ads_result.get("warnings") or [])
+        elif len(ads_groups) > 1 and ads_idx:
+            multi_result = topology.validate_adsorbate_groups_topology(
+                atoms, [g["indices"] for g in ads_groups], species_list=species_list,
+                fallback_atoms_text=atoms_text, topo=topo,
+            )
+            descriptor = topology.adsorption_descriptor(atoms, ads_idx, topo=topo)
+            valid_ok = bool(multi_result.get("ok"))
+            errors = list(multi_result.get("errors") or [])
+            warnings = list(multi_result.get("warnings") or [])
         else:
             spatial = topology.validate_spatial_topology(atoms, bond_factor=bond_factor, topo=topo)
             valid_ok = bool(spatial.get("ok"))
@@ -424,6 +467,25 @@ def t_analyze_structure_topology(controller, args):
                 f"- 空间描述符：吸附物近邻基底距离（按元素排序前 3 近邻）{descriptor.get('nearest_substrate_distances')}；"
                 f"高度 {descriptor.get('ads_heights')}；内部原子对距离 {descriptor.get('internal_pair_distances')}"
             )
+    elif multi_result is not None and ads_groups:
+        lines.append("")
+        lines.append("### 吸附物空间拓扑校验（多吸附物联合）")
+        for gi, (g, gres) in enumerate(zip(ads_groups, multi_result.get("groups") or [])):
+            gm = gres.get("metrics") or {}
+            gtpl = gm.get("template")
+            idxs = g.get("indices") or []
+            lines.append(
+                f"- **吸附物 #{gi + 1}** 原子 #{', #'.join(str(i + 1) for i in idxs)}（{gm.get('adsorbate_formula')}，{gm.get('n_ads_atoms')} 原子）："
+                f"模板图同构 {gtpl.get('graph_isomorphic') if isinstance(gtpl, dict) else '—'}；"
+                f"内部键 {gm.get('internal_bond_count')} 条；表面接触 {gm.get('surface_contact_count', 0)} 条；"
+                f"最低高度 {gm.get('lowest_adsorbate_height_above_top')}；状态 {'✅' if gres.get('ok') else '❌'}"
+            )
+        for d in (multi_result.get("metrics") or {}).get("inter_group_distances") or []:
+            lines.append(
+                f"- 吸附物 #{d['groups'][0]} 与 #{d['groups'][1]} 最近距离：{float(d['min_distance']):.3f} Å"
+                f"（#{d['pair'][0]}({d['elements'][0]})–#{d['pair'][1]}({d['elements'][1]})，半径和 {d['radius_sum']}）"
+                + (" ❌ 过近/碰撞" if d.get("too_close") else "")
+            )
     lines.append("")
     lines.append("### 空间合理性结论")
     if errors:
@@ -442,10 +504,16 @@ def t_analyze_structure_topology(controller, args):
         "bond_factor": bond_factor, "topology": compact, "errors": errors, "warnings": warnings,
         "adsorbate_indices": [i + 1 for i in ads_idx] if ads_idx else [],
     }
+    if len(ads_groups) > 1:
+        data["adsorbate_groups"] = [[i + 1 for i in g["indices"]] for g in ads_groups]
     if descriptor is not None:
         data["descriptor"] = descriptor
     if ads_result is not None:
         data["adsorption"] = ads_result
+    if multi_result is not None:
+        data["adsorption_groups"] = multi_result.get("groups") or []
+        data["multi_adsorption"] = multi_result
+        data["inter_group_distances"] = (multi_result.get("metrics") or {}).get("inter_group_distances") or []
     return {"ok": valid_ok, "message": "\n".join(lines), "data": data}
 
 
@@ -469,9 +537,11 @@ def _write_candidate(
     "（ontop 顶位、bridge 桥位、fcc/hcp/hollow4 空位），再把不等效位点与吸附物单/多位点结合模式组合，刚体放置生成多样化吸附模型："
     "① 单位点模式：吸附物候选锚定原子（默认遍历全部非等价重原子环境，或由 anchor_elements 指定）依次放到每个不等效位点（top/bridge/hollow 分别与 1/2/3/4 个表面原子成键）；"
     "② 多位点/双齿模式：遍历吸附物内两个锚定原子对（默认重原子对，或 multi_pairs 指定）与对称不等效表面位点对（ontop/bridge/hollow 任意组合、双向位点分配），"
-    "按 roll_angles 绕锚定轴采样取向，保持分子内部键长键角不变。所有候选依次经过吸附体系约束（a/b≥10 Å、真空≥15 Å、镜像距离>5 Å）与空间拓扑校验"
-    "（内部成键与模板一致、键长/键角合理、无重叠/过短键、有合理吸附接触、不穿入表面顶层），再按 WL 拓扑哈希+局部几何描述符去除近似重复构型，"
-    "并按位点类型/模式/锚定原子/位点对分组轮询选取保证多样性。默认把选中的模型逐个保存为工作区 POSCAR（含固定原子 Selective dynamics）及 sidecar 元数据与 summary.json/summary.md，并可打开首个候选文档。"
+    "按 roll_angles 绕锚定轴采样取向，保持分子内部键长键角不变；单位点模式可选按 azimuth_angles 绕表面法向采样方位角（默认非线形多原子分子 0/90/180/270°）。"
+    "所有候选依次经过吸附体系约束（a/b≥10 Å、真空≥15 Å、镜像距离>5 Å）与空间拓扑校验"
+    "（内部成键与模板图同构一致、键长/键角合理、无重叠/过短键、有合理吸附接触、不穿入表面顶层），再按 WL 拓扑哈希+局部几何描述符快速筛选 + "
+    "基底对称性允许的空间匹配确认去除近似重复构型，并按位点类型/模式/锚定原子/位点对分组轮询选取保证多样性；同时给出 chemistry_score 与 recommended/extended 优先级标注"
+    "（不丢弃扩展构型）。默认把选中的模型逐个保存为工作区 POSCAR（含固定原子 Selective dynamics）及 sidecar 元数据与 summary.json/summary.md，并可打开首个候选文档。"
     "基底文档若已带吸附物元数据会自动先移除吸附物。",
     {
         "type": "object",
@@ -486,6 +556,7 @@ def _write_candidate(
             "anchor_elements": {"type": "string", "description": "单位点模式锚定原子：默认 auto=遍历全部非等价重原子环境；也可指定元素如 'C,O' 或 1-based 模板原子序号如 '1,3'"},
             "multi_pairs": {"type": "string", "description": "可选：多位点模式吸附物内锚定原子对（1-based，如 '1-2,1-3'）；默认自动遍历重原子对"},
             "roll_angles": {"type": "string", "description": "可选：多位点模式绕锚定轴的取向角列表（度，如 '0,90,180,270'）；默认 ≥3 原子用 0/90/180/270，双原子用 0"},
+            "azimuth_angles": {"type": "string", "description": "可选：单位点模式绕表面法向的方位角列表（度，如 '0,90,180,270'）；默认 auto=非线形多原子分子采样 0/90/180/270，双原子/线形分子用 0"},
             "symprec": {"type": "number", "description": "spglib 对称性识别容差（Å），默认 0.05"},
             "tol": {"type": "number", "description": "位点去重/分层容差（Å），默认 0.35"},
             "dedupe_tolerance": {"type": "number", "description": "近似重复判定的距离/高度容差（Å，0.05–1.0），默认 0.25"},
@@ -521,6 +592,7 @@ def t_enumerate_adsorption_configurations(controller, args):
             anchor_elements=anchor_arg,
             multi_pairs=_s(args, "multi_pairs", None),
             roll_angles=_s(args, "roll_angles", None),
+            azimuth_angles=_s(args, "azimuth_angles", None),
             dedupe_tolerance=float(_float(args, "dedupe_tolerance", 0.25) or 0.25),
             symprec=float(_float(args, "symprec", 0.05) or 0.05),
             tol=float(_float(args, "tol", 0.35) or 0.35),
@@ -585,7 +657,10 @@ def t_enumerate_adsorption_configurations(controller, args):
                     "anchor_elements": public.get("anchor_elements"),
                     "anchor_structure_indices": public.get("anchor_structure_indices"),
                     "height": public.get("height"),
-                    "roll_deg": public.get("roll_deg"), "vertical_offset": public.get("vertical_offset"),
+                    "roll_deg": public.get("roll_deg"), "azimuth_deg": public.get("azimuth_deg"),
+                    "chemistry_score": public.get("chemistry_score"), "priority": public.get("priority"),
+                    "score_notes": public.get("score_notes"),
+                    "vertical_offset": public.get("vertical_offset"),
                     "anchor_heights": public.get("anchor_heights"),
                     "n_surface_bonds": public.get("n_surface_bonds"),
                     "surface_bonded_atoms": public.get("surface_bonded_atoms"),
@@ -705,7 +780,8 @@ def t_enumerate_adsorption_configurations(controller, args):
     "基于空间拓扑+局部几何描述符对一组吸附构型候选进行近似重复归并/去重（只读）：读取工作区内候选结构文件（可直接指向 "
     "enumerate_adsorption_configurations 的输出目录或具体文件列表），从同名 .meta.json 侧车（或 summary.json）读取吸附物原子序号，"
     "计算每个构型的 WL 拓扑哈希、吸附物–表面接触模式、各吸附原子最近基底距离、相对表面顶层高度、内部原子对距离，"
-    "按容差 tol 判断两个构型是否近似重复并分组列出代表构型与重复成员；用于验证候选库多样性、剔除近似重复模型。",
+    "先用描述符按容差 tol 快速筛选，再用基底 spglib 对称操作允许的元素匹配空间距离确认真实重复（避免同距离分布但取向不同的构型被误合并），"
+    "分组列出代表构型与重复成员；用于验证候选库多样性、剔除近似重复模型。",
     {
         "type": "object",
         "properties": {
@@ -754,6 +830,7 @@ def t_deduplicate_adsorption_configurations(controller, args):
             return fail("请提供 input_dir 或 files（enumerate_adsorption_configurations 输出的候选结构文件）")
         explicit_idx = _indices(args, "adsorbate_indices", None) if args.get("adsorbate_indices") not in (None, "") else None
         records: list[dict[str, Any]] = []
+        sym_cache: dict[tuple, list[tuple[Any, Any]]] = {}
         for p in paths:
             atoms, finfo = format_convert.read_structure_any(p)
             if len(atoms) == 0:
@@ -770,9 +847,21 @@ def t_deduplicate_adsorption_configurations(controller, args):
                     "请使用 enumerate_adsorption_configurations 生成的文件或显式提供 1-based adsorbate_indices"
                 )
             desc = topology.adsorption_descriptor(atoms, ads_idx)
+            sym_ops: list[tuple[Any, Any]] = []
+            try:
+                ads_set = set(ads_idx)
+                sub = atoms[[i for i in range(len(atoms)) if i not in ads_set]]
+                cell_key = tuple(round(float(v), 4) for v in np.asarray(atoms.cell.array, dtype=float).ravel())
+                key = (len(atoms), len(ads_idx), tuple(atoms.get_chemical_symbols()), cell_key)
+                if key not in sym_cache:
+                    ops, _method = topology.surface_symmetry_ops(sub)
+                    sym_cache[key] = ops
+                sym_ops = sym_cache[key]
+            except Exception:
+                sym_ops = []
             records.append({
                 "path": p, "relative_file": _rel(p, ws), "atoms": atoms, "ads_indices": ads_idx,
-                "descriptor": desc, "format": finfo.get("format"), "meta": side,
+                "descriptor": desc, "format": finfo.get("format"), "meta": side, "sym_ops": sym_ops,
             })
     except Exception as exc:  # noqa: BLE001
         return fail(f"吸附构型去重分析失败：{exc}")
@@ -783,11 +872,19 @@ def t_deduplicate_adsorption_configurations(controller, args):
         for cluster in clusters:
             rep = cluster["_rep"]
             try:
-                if topology.configs_are_duplicates(rec["descriptor"], rep["descriptor"], tol=tol):
-                    matched = cluster
-                    break
+                is_dup = topology.structures_are_duplicates(
+                    rec["atoms"], rec["ads_indices"], rep["atoms"], rep["ads_indices"],
+                    desc_a=rec["descriptor"], desc_b=rep["descriptor"], tol=tol,
+                    sym_ops=rep.get("sym_ops") or None,
+                )
             except Exception:
-                continue
+                try:
+                    is_dup = topology.configs_are_duplicates(rec["descriptor"], rep["descriptor"], tol=tol)
+                except Exception:
+                    is_dup = False
+            if is_dup:
+                matched = cluster
+                break
         if matched is None:
             matched = {"id": f"U{len(clusters) + 1:03d}", "representative": rec, "members": [rec], "_rep": rec}
             clusters.append(matched)
@@ -800,7 +897,8 @@ def t_deduplicate_adsorption_configurations(controller, args):
         f"- 输入候选文件 **{len(records)}** 个；容差 tol={tol} Å；归并为 **{len(clusters)}** 个唯一构型，"
         f"标记近似重复 **{duplicate_count}** 个",
         "- 判据：WL 成键拓扑哈希一致 + 吸附物–表面接触元素对/数量/距离一致（±tol）+ 各吸附原子最近 3 个基底距离一致（±tol）+ "
-        "相对表面顶层高度一致（±tol）+ 内部原子对距离基本一致（±0.05 Å）",
+        "相对表面顶层高度一致（±tol）+ 内部原子对距离基本一致（±0.05 Å）；并通过基底 spglib 对称操作允许的空间元素匹配确认（max 匹配距离 ≤ tol），"
+        "避免同距离分布但取向/位置不同的构型被误合并",
         "",
         "### 唯一构型分组",
     ]

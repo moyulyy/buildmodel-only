@@ -31,31 +31,7 @@ from .structure import layer_groups
 # --------------------------------------------------------------------------- #
 def _get_symmetry_ops(atoms: Atoms, symprec: float = 0.05) -> tuple[list[tuple[np.ndarray, np.ndarray]], str]:
     """返回 slab 的 spglib 对称操作列表 [(R(3,3), t(3)), ...]；失败时返回恒等操作。"""
-    try:
-        import spglib  # noqa: PLC0415
-
-        cell = np.asarray(atoms.cell.array, dtype=float)
-        frac = np.asarray(atoms.get_scaled_positions(wrap=True), dtype=float)
-        numbers = [int(z) for z in atoms.get_atomic_numbers()]
-        try:
-            dataset = spglib.get_symmetry_dataset((cell, frac, numbers), symprec=float(symprec))
-        except Exception:
-            dataset = spglib.get_symmetry_dataset(cell=(cell, frac, numbers), symprec=float(symprec))
-        if dataset is None:
-            raise RuntimeError("spglib 未返回对称性数据")
-        rotations = dataset.get("rotations") if isinstance(dataset, dict) else getattr(dataset, "rotations", None)
-        translations = dataset.get("translations") if isinstance(dataset, dict) else getattr(dataset, "translations", None)
-        if rotations is None or translations is None:
-            raise RuntimeError("对称性数据缺少 rotations/translations")
-        ops: list[tuple[np.ndarray, np.ndarray]] = []
-        for R, t in zip(np.asarray(rotations, dtype=float), np.asarray(translations, dtype=float)):
-            ops.append((np.asarray(R, dtype=float), np.asarray(t, dtype=float)))
-        if not ops:
-            raise RuntimeError("无对称操作")
-        return ops, "spglib"
-    except Exception:
-        eye = np.eye(3, dtype=float)
-        return [(eye, np.zeros(3, dtype=float))], "identity-fallback"
+    return topology.surface_symmetry_ops(atoms, symprec=symprec)
 
 
 def _site_full_frac(atoms: Atoms, site: dict[str, Any]) -> np.ndarray:
@@ -307,6 +283,7 @@ def find_inequivalent_sites(
         "class_counts": class_counts,
         "environment_groups": env_groups_used,
         "_site_maps": site_maps,
+        "_symmetry_ops": ops,
     }
 
 
@@ -607,11 +584,119 @@ def _only_no_contact_errors(errors: Sequence[str]) -> bool:
     return bool(items) and all("未检测到成键接触" in e for e in items)
 
 
+def _parse_azimuth_angles(mol: Atoms, raw: Any) -> list[float]:
+    """解析单位点吸附绕表面法向的方位角采样。默认 auto：非平面/多原子分子采样 0/90/180/270°。"""
+    if raw is not None and str(raw).strip().lower() not in ("", "auto", "all"):
+        if isinstance(raw, str):
+            try:
+                vals = [float(x) for x in raw.replace(";", ",").split(",") if str(x).strip()]
+            except Exception:
+                vals = [0.0]
+        elif isinstance(raw, (list, tuple)):
+            try:
+                vals = [float(x) for x in raw]
+            except Exception:
+                vals = [0.0]
+        else:
+            try:
+                vals = [float(raw)]
+            except Exception:
+                vals = [0.0]
+        out: list[float] = []
+        for v in vals:
+            v2 = round(float(v) % 360.0, 4)
+            if all(abs(v2 - x) > 1e-6 for x in out):
+                out.append(v2)
+        return out or [0.0]
+    # auto：双原子/线性分子绕吸附轴的旋转不改变构型；多原子非线形分子采样 4 个方位角
+    if len(mol) < 3:
+        return [0.0]
+    try:
+        pos = np.asarray(mol.positions, dtype=float)
+        rel = pos - pos.mean(axis=0)
+        sv = np.linalg.svd(rel, compute_uv=False)
+        nonlinear = len(sv) >= 2 and float(sv[1]) > 0.25
+    except Exception:
+        nonlinear = True
+    return [0.0, 90.0, 180.0, 270.0] if nonlinear else [0.0]
+
+
+def _rotate_adsorbate_about_normal(
+    atoms: Atoms, ads_indices: Sequence[int], anchor_index: int, normal: np.ndarray, angle_deg: float,
+) -> Atoms:
+    """绕通过锚定原子、沿表面法向的轴旋转吸附物（保持基底与固定原子标记不变）。"""
+    out = atoms.copy()
+    if abs(float(angle_deg)) < 1e-9 or not ads_indices:
+        return out
+    n = np.asarray(normal, dtype=float)
+    n_norm = float(np.linalg.norm(n))
+    if n_norm < 1e-12:
+        return out
+    n = n / n_norm
+    origin = np.asarray(out.positions[int(anchor_index)], dtype=float).copy()
+    theta = math.radians(float(angle_deg))
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    positions = np.asarray(out.positions, dtype=float).copy()
+    for idx in ads_indices:
+        v = positions[int(idx)] - origin
+        v_rot = v * cos_t + np.cross(n, v) * sin_t + n * float(v @ n) * (1.0 - cos_t)
+        positions[int(idx)] = origin + v_rot
+    out.set_positions(positions)
+    return out
+
+
+def _chemistry_score(
+    mol_symbols: Sequence[str], canonical_anchor: int, mode: str,
+    anchor_atoms_1based: Sequence[int], anchor_elements: Sequence[str],
+    height: float, tmetrics: dict[str, Any], warnings_count: int,
+) -> tuple[float, str, list[str]]:
+    """化学合理性优先级评分（仅用于候选排序/标注，不丢弃扩展构型）。"""
+    score = 0.0
+    notes: list[str] = []
+    anchor_idx0 = [int(a) - 1 for a in anchor_atoms_1based if int(a) >= 1]
+    if int(canonical_anchor) in anchor_idx0:
+        score += 3.0
+        notes.append("包含默认锚定原子")
+    molecule_heavy = sum(1 for s in mol_symbols if s != "H")
+    h_anchors = sum(1 for s in anchor_elements if s == "H")
+    if h_anchors and molecule_heavy > h_anchors:
+        score -= 2.5 * h_anchors
+        notes.append("使用 H 作为锚定原子（对多原子分子通常非优先）")
+    if mode == "multi":
+        score += 0.5
+        n_contacts = int(tmetrics.get("surface_contact_count") or 0)
+        if n_contacts >= 2:
+            score += 1.0
+            notes.append("多位点双锚定接触")
+        if anchor_elements and len(set(anchor_elements)) == 1 and anchor_elements[0] == "H":
+            score -= 1.5
+    else:
+        n_contacts = int(tmetrics.get("surface_contact_count") or 0)
+        if n_contacts >= 1:
+            score += 1.0
+    low = tmetrics.get("lowest_adsorbate_height_above_top")
+    if low is not None:
+        low_f = float(low)
+        if 0.9 <= low_f <= 3.0:
+            score += 0.5
+        if low_f < 0.8:
+            score -= 0.8
+            notes.append("吸附物最低原子偏低")
+    if 1.0 <= float(height) <= 2.8:
+        score += 0.5
+    if warnings_count:
+        score -= min(2.0, 0.5 * warnings_count)
+        notes.append(f"拓扑提示 {warnings_count} 项")
+    priority = "recommended" if score >= 4.0 and warnings_count == 0 else "extended"
+    return round(score, 2), priority, notes
+
+
 def _candidate_summary(c: dict[str, Any]) -> dict[str, Any]:
     """供工具返回/保存摘要（不含 Atoms 与 descriptor 大对象中的冗余数组）。"""
     keys = (
         "id", "mode", "site_types", "site_labels", "site_class_ids", "site_fracs",
-        "anchor_atoms", "anchor_elements", "anchor_structure_indices", "roll_deg", "height", "vertical_offset",
+        "anchor_atoms", "anchor_elements", "anchor_structure_indices", "roll_deg", "azimuth_deg", "height", "vertical_offset",
+        "chemistry_score", "priority", "score_notes",
         "anchor_heights", "site_distance", "n_surface_bonds", "surface_bonded_atoms",
         "min_adsorbate_surface_distance", "lowest_adsorbate_height_above_top",
         "constraints_ok", "topology_ok", "topology_errors", "topology_warnings",
@@ -637,6 +722,7 @@ def enumerate_adsorption_configurations(
     anchor_elements: Any = None,
     multi_pairs: Any = None,
     roll_angles: Any = None,
+    azimuth_angles: Any = None,
     dedupe_tolerance: float = 0.25,
     symprec: float = 0.05,
     tol: float = 0.35,
@@ -691,6 +777,8 @@ def enumerate_adsorption_configurations(
     all_sites = site_info["sites"]
     allowed_sites = [s for s in all_sites if site_matches_filters(s, filters)]
     reps = [s for s in site_info["inequivalent"] if site_matches_filters(s, filters)]
+    single_azimuths = _parse_azimuth_angles(mol, azimuth_angles) if "single" in modes_norm else [0.0]
+    _sub_a_vec, _sub_b_vec, sub_n_hat = adsorb._inplane_basis(substrate_atoms)
 
     def _site_public(s: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -743,89 +831,110 @@ def enumerate_adsorption_configurations(
             for rep in reps:
                 if len(candidates) >= max_candidates:
                     break
-                site_desc = f"{rep.get('type')}/{rep.get('label')}@{rep.get('class_label')}"
-                first_reason: str | None = None
-                tried_heights: list[float] = []
-                accepted = False
-                for h_try in height_trials:
-                    tried_heights.append(float(h_try))
-                    try:
-                        fx, fy = rep["frac"][0], rep["frac"][1]
-                        new_atoms, add_info = adsorb.add_adsorbate(
-                            substrate_atoms, species=species, atoms_text=atoms_text,
-                            frac_position=[fx, fy], height=float(h_try), orient="auto", anchor=int(anchor_idx), validate=False,
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        generated_count += 1
-                        if first_reason is None:
-                            first_reason = f"放置失败：{exc}"
+                for az in single_azimuths:
+                    if len(candidates) >= max_candidates:
                         break
-                    generated_count += 1
-                    ads_indices = [int(i) for i in add_info.get("added_indices") or []]
-                    ads_check = add_info.get("adsorption_check") or {}
-                    reason: str | None = None
-                    retryable = False
-                    if validate_constraints and not ads_check.get("ok", True):
-                        reason = "约束不满足：" + "；".join(ads_check.get("errors") or ["未知"])
-                    anchor_struct0 = int(ads_indices[anchor_idx]) if 0 <= anchor_idx < len(ads_indices) else -1
-                    topo_res: dict[str, Any] | None = None
-                    topo_full: dict[str, Any] | None = None
-                    tmetrics: dict[str, Any] = {}
-                    if reason is None:
-                        topo_full = topology.compute_topology(new_atoms)
-                        topo_res = topology.validate_adsorbate_topology(
-                            new_atoms, ads_indices, species=species, atoms_text=atoms_text, topo=topo_full,
-                        )
-                        if not topo_res["ok"]:
-                            reason = "拓扑校验未通过：" + "；".join(topo_res["errors"][:3])
-                            retryable = _only_no_contact_errors(topo_res.get("errors") or [])
-                        else:
-                            tmetrics = topo_res.get("metrics") or {}
-                            contact_ads = _surface_contact_ads_atoms(tmetrics)
-                            if anchor_struct0 < 0 or anchor_struct0 not in contact_ads:
-                                reason = (
-                                    f"锚定原子未与表面成键：锚定原子 #{anchor_idx + 1}({mol_symbols[anchor_idx]}) "
-                                    f"在高度 {float(h_try):.2f} Å 未检测到吸附物–表面成键接触"
-                                )
-                                retryable = True
-                    if reason is not None:
-                        if first_reason is None:
-                            first_reason = reason
-                        if not retryable:
+                    site_desc = f"{rep.get('type')}/{rep.get('label')}@{rep.get('class_label')}"
+                    first_reason: str | None = None
+                    tried_heights: list[float] = []
+                    accepted = False
+                    for h_try in height_trials:
+                        tried_heights.append(float(h_try))
+                        try:
+                            fx, fy = rep["frac"][0], rep["frac"][1]
+                            new_atoms, add_info = adsorb.add_adsorbate(
+                                substrate_atoms, species=species, atoms_text=atoms_text,
+                                frac_position=[fx, fy], height=float(h_try), orient="auto", anchor=int(anchor_idx), validate=False,
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            generated_count += 1
+                            if first_reason is None:
+                                first_reason = f"放置失败：{exc}"
                             break
-                        continue
-                    assert topo_res is not None and topo_full is not None
-                    desc = topology.adsorption_descriptor(new_atoms, ads_indices, topo=topo_full)
-                    cand = {
-                        "mode": "single", "site_types": [rep["type"]], "site_labels": [rep["label"]],
-                        "site_class_ids": [rep.get("class_id")],
-                        "site_fracs": [[float(fx), float(fy)]],
-                        "sites": [_site_public(rep)],
-                        "anchor_atoms": [int(anchor_idx) + 1], "anchor_elements": [mol_symbols[anchor_idx]],
-                        "anchor_structure_indices": [anchor_struct0 + 1],
-                        "roll_deg": 0.0, "height": float(h_try), "vertical_offset": 0.0,
-                        "n_surface_bonds": int(tmetrics.get("surface_contact_count") or 0),
-                        "surface_bonded_atoms": tmetrics.get("surface_bonded_atoms") or [],
-                        "min_adsorbate_surface_distance": tmetrics.get("min_adsorbate_surface_distance"),
-                        "lowest_adsorbate_height_above_top": tmetrics.get("lowest_adsorbate_height_above_top"),
-                        "constraints_ok": bool(ads_check.get("ok", True)),
-                        "topology_ok": True,
-                        "topology_errors": [], "topology_warnings": topo_res.get("warnings") or [],
-                        "topology_graph_hash": (topo_res.get("topology") or {}).get("graph_hash"),
-                        "topology_metrics": tmetrics,
-                        "descriptor": desc,
-                        "adsorbate_indices": ads_indices,
-                        "add_info": add_info,
-                        "atoms": new_atoms if keep_structures else None,
-                    }
-                    _accept(cand)
-                    accepted = True
-                    break
-                if not accepted:
-                    extra = {"anchor_element": mol_symbols[anchor_idx]}
-                    if len(tried_heights) > 1:
-                        extra["heights_tried"] = tried_heights
-                    _reject("single", site_desc, first_reason or "放置失败：未知原因", extra)
+                        generated_count += 1
+                        ads_indices = [int(i) for i in add_info.get("added_indices") or []]
+                        anchor_struct0 = int(ads_indices[anchor_idx]) if 0 <= anchor_idx < len(ads_indices) else -1
+                        rotated = False
+                        if abs(float(az)) > 1e-9 and anchor_struct0 >= 0:
+                            new_atoms = _rotate_adsorbate_about_normal(
+                                new_atoms, ads_indices, anchor_struct0, sub_n_hat, float(az),
+                            )
+                            add_info = dict(add_info)
+                            add_info["azimuth_deg"] = float(az)
+                            rotated = True
+                        ads_check = (
+                            adsorb.validate_adsorption_result(substrate_atoms, new_atoms, ads_indices)
+                            if rotated else (add_info.get("adsorption_check") or {})
+                        )
+                        reason: str | None = None
+                        retryable = False
+                        if validate_constraints and not ads_check.get("ok", True):
+                            reason = "约束不满足：" + "；".join(ads_check.get("errors") or ["未知"])
+                        topo_res: dict[str, Any] | None = None
+                        topo_full: dict[str, Any] | None = None
+                        tmetrics: dict[str, Any] = {}
+                        if reason is None:
+                            topo_full = topology.compute_topology(new_atoms)
+                            topo_res = topology.validate_adsorbate_topology(
+                                new_atoms, ads_indices, species=species, atoms_text=atoms_text, topo=topo_full,
+                            )
+                            if not topo_res["ok"]:
+                                reason = "拓扑校验未通过：" + "；".join(topo_res["errors"][:3])
+                                retryable = _only_no_contact_errors(topo_res.get("errors") or [])
+                            else:
+                                tmetrics = topo_res.get("metrics") or {}
+                                contact_ads = _surface_contact_ads_atoms(tmetrics)
+                                if anchor_struct0 < 0 or anchor_struct0 not in contact_ads:
+                                    reason = (
+                                        f"锚定原子未与表面成键：锚定原子 #{anchor_idx + 1}({mol_symbols[anchor_idx]}) "
+                                        f"在高度 {float(h_try):.2f} Å 未检测到吸附物–表面成键接触"
+                                    )
+                                    retryable = True
+                        if reason is not None:
+                            if first_reason is None:
+                                first_reason = reason
+                            if not retryable:
+                                break
+                            continue
+                        assert topo_res is not None and topo_full is not None
+                        desc = topology.adsorption_descriptor(new_atoms, ads_indices, topo=topo_full)
+                        score, priority, score_notes = _chemistry_score(
+                            mol_symbols, canonical_anchor, "single", [int(anchor_idx) + 1], [mol_symbols[anchor_idx]],
+                            float(h_try), tmetrics, len(topo_res.get("warnings") or []),
+                        )
+                        cand = {
+                            "mode": "single", "site_types": [rep["type"]], "site_labels": [rep["label"]],
+                            "site_class_ids": [rep.get("class_id")],
+                            "site_fracs": [[float(fx), float(fy)]],
+                            "sites": [_site_public(rep)],
+                            "anchor_atoms": [int(anchor_idx) + 1], "anchor_elements": [mol_symbols[anchor_idx]],
+                            "anchor_structure_indices": [anchor_struct0 + 1],
+                            "roll_deg": 0.0, "azimuth_deg": float(az), "height": float(h_try), "vertical_offset": 0.0,
+                            "chemistry_score": score, "priority": priority, "score_notes": score_notes,
+                            "n_surface_bonds": int(tmetrics.get("surface_contact_count") or 0),
+                            "surface_bonded_atoms": tmetrics.get("surface_bonded_atoms") or [],
+                            "min_adsorbate_surface_distance": tmetrics.get("min_adsorbate_surface_distance"),
+                            "lowest_adsorbate_height_above_top": tmetrics.get("lowest_adsorbate_height_above_top"),
+                            "constraints_ok": bool(ads_check.get("ok", True)),
+                            "topology_ok": True,
+                            "topology_errors": [], "topology_warnings": topo_res.get("warnings") or [],
+                            "topology_graph_hash": (topo_res.get("topology") or {}).get("graph_hash"),
+                            "topology_metrics": tmetrics,
+                            "descriptor": desc,
+                            "adsorbate_indices": ads_indices,
+                            "add_info": add_info,
+                            "atoms": new_atoms if keep_structures else None,
+                        }
+                        _accept(cand)
+                        accepted = True
+                        break
+                    if not accepted:
+                        extra = {"anchor_element": mol_symbols[anchor_idx]}
+                        if len(single_azimuths) > 1:
+                            extra["azimuth_deg"] = float(az)
+                        if len(tried_heights) > 1:
+                            extra["heights_tried"] = tried_heights
+                        _reject("single", site_desc, first_reason or "放置失败：未知原因", extra)
 
     # ---------------- 多位点（双齿/双位点）吸附 ----------------
     if "multi" in modes_norm and anchor_pair_defs and len(allowed_sites) >= 2:
@@ -957,6 +1066,11 @@ def enumerate_adsorption_configurations(
                                 continue
                             assert topo_res is not None and topo_full is not None
                             desc = topology.adsorption_descriptor(new_atoms, ads_indices, topo=topo_full)
+                            score, priority, score_notes = _chemistry_score(
+                                mol_symbols, canonical_anchor, "multi", [aa1 + 1, aa2 + 1],
+                                [mol_symbols[aa1], mol_symbols[aa2]], float(h_try), tmetrics,
+                                len(topo_res.get("warnings") or []),
+                            )
                             cand = {
                                 "mode": "multi",
                                 "site_types": [ss1["type"], ss2["type"]],
@@ -968,6 +1082,7 @@ def enumerate_adsorption_configurations(
                                 "anchor_elements": [mol_symbols[aa1], mol_symbols[aa2]],
                                 "anchor_structure_indices": [idx + 1 for idx in anchor_struct_indices],
                                 "roll_deg": float(roll), "height": float(h_try),
+                                "chemistry_score": score, "priority": priority, "score_notes": score_notes,
                                 "vertical_offset": float(place_meta.get("vertical_offset") or 0.0),
                                 "anchor_heights": place_meta.get("anchor_heights"),
                                 "site_distance": float(place_meta.get("site_distance") or 0.0),
@@ -993,21 +1108,38 @@ def enumerate_adsorption_configurations(
                                 extra["heights_tried"] = tried_heights
                             _reject("multi", site_desc, first_reason or "放置失败：未知原因", extra)
 
-    # ---------------- 基于空间拓扑 + 局部几何描述符去重 ----------------
+    # ---------------- 基于空间拓扑 + 局部几何描述符 + 对称性空间匹配去重 ----------------
     deduped: list[dict[str, Any]] = []
     duplicates: list[dict[str, Any]] = []
+    site_sym_ops = site_info.get("_symmetry_ops") or []
     for cand in candidates:
         dup_of = None
         for prev in deduped:
             try:
-                if topology.configs_are_duplicates(cand["descriptor"], prev["descriptor"], tol=dedupe_tolerance):
-                    dup_of = prev
-                    break
+                if (
+                    keep_structures and cand.get("atoms") is not None and prev.get("atoms") is not None
+                ):
+                    is_dup = topology.structures_are_duplicates(
+                        cand["atoms"], cand["adsorbate_indices"], prev["atoms"], prev["adsorbate_indices"],
+                        desc_a=cand["descriptor"], desc_b=prev["descriptor"],
+                        tol=dedupe_tolerance, symprec=symprec, sym_ops=site_sym_ops,
+                    )
+                else:
+                    is_dup = topology.configs_are_duplicates(cand["descriptor"], prev["descriptor"], tol=dedupe_tolerance)
             except Exception:
-                continue
+                try:
+                    is_dup = topology.configs_are_duplicates(cand["descriptor"], prev["descriptor"], tol=dedupe_tolerance)
+                except Exception:
+                    is_dup = False
+            if is_dup:
+                dup_of = prev
+                break
         if dup_of is not None:
-            duplicates.append({"mode": cand["mode"], "site_types": cand["site_types"], "anchor_atoms": cand["anchor_atoms"],
-                               "roll_deg": cand["roll_deg"], "duplicate_of_id": dup_of["id"]})
+            duplicates.append({
+                "mode": cand["mode"], "site_types": cand["site_types"], "anchor_atoms": cand["anchor_atoms"],
+                "roll_deg": cand["roll_deg"], "azimuth_deg": cand.get("azimuth_deg"),
+                "duplicate_of_id": dup_of["id"],
+            })
             continue
         cand["id"] = f"M{len(deduped) + 1:03d}"
         deduped.append(cand)
@@ -1024,23 +1156,33 @@ def enumerate_adsorption_configurations(
     groups: dict[tuple, list[dict[str, Any]]] = {}
     for c in deduped:
         groups.setdefault(_group_key(c), []).append(c)
+    # 组内按化学合理性评分 / 贴近请求高度排序；组间轮询时 single 与 multi 真交错，确保两种模式都有机会
+    for k in groups:
+        groups[k].sort(key=lambda c: (
+            -float(c.get("chemistry_score") or 0.0),
+            abs(float(c.get("height") or height) - height),
+            float(c.get("roll_deg") or 0.0),
+            float(c.get("azimuth_deg") or 0.0),
+        ))
     selected: list[dict[str, Any]] = []
-    group_keys = list(groups.keys())  # 插入顺序：single 各组在前、multi 按生成顺序
-    # 交错让 single/multi 都有机会：按 mode 分两组再交错
+    group_keys = list(groups.keys())
     single_keys = [k for k in group_keys if k[0] == "single"]
     multi_keys = [k for k in group_keys if k[0] == "multi"]
-    while len(selected) < max_models and (single_keys or multi_keys):
+    ordered_keys: list[tuple] = []
+    for i in range(max(len(single_keys), len(multi_keys))):
+        if i < len(single_keys):
+            ordered_keys.append(single_keys[i])
+        if i < len(multi_keys):
+            ordered_keys.append(multi_keys[i])
+    while len(selected) < max_models and ordered_keys:
         progressed = False
-        for bucket in (single_keys, multi_keys):
-            for k in list(bucket):
-                lst = groups.get(k) or []
-                if not lst:
-                    bucket.remove(k)
-                    continue
-                selected.append(lst.pop(0))
-                progressed = True
-                if len(selected) >= max_models:
-                    break
+        for k in list(ordered_keys):
+            lst = groups.get(k) or []
+            if not lst:
+                ordered_keys.remove(k)
+                continue
+            selected.append(lst.pop(0))
+            progressed = True
             if len(selected) >= max_models:
                 break
         if not progressed:
@@ -1071,6 +1213,7 @@ def enumerate_adsorption_configurations(
         "single_anchor_atoms": [{"index": i + 1, "element": mol_symbols[i]} for i in single_anchors],
         "multi_anchor_pairs": [{"a": p["a"] + 1, "b": p["b"] + 1, "elements": p["elements"], "distance": round(p["distance"], 3)} for p in anchor_pair_defs],
         "modes_requested": modes_norm,
+        "single_azimuth_angles": (single_azimuths if "single" in modes_norm else []),
         "roll_angles": (rolls if "multi" in modes_norm and anchor_pair_defs else []),
         "modes_considered": {
             "single": [
@@ -1109,7 +1252,12 @@ def enumerate_adsorption_configurations(
         "rejected_examples": rejected[:30],
         "truncated_by_max_models": truncated,
         "discarded_not_selected_count": len(discarded),
-        "selection_summary": {"requested_max_models": max_models, "accepted": len(results), "by_mode": _count_by_mode(results)},
+        "selection_summary": {
+            "requested_max_models": max_models, "accepted": len(results), "by_mode": _count_by_mode(results),
+            "by_priority": {
+                p: sum(1 for c in results if c.get("priority") == p) for p in ("recommended", "extended")
+            },
+        },
         "dedupe_tolerance": dedupe_tolerance,
         "height": height,
         "site_filter": filters,
@@ -1142,7 +1290,8 @@ def summarize_enumeration_markdown(result: dict[str, Any], *, max_rows: int = 40
     lines.append("### 吸附物单/多位点吸附模式")
     lines.append(
         "- 单位点吸附锚定原子：" + "、".join(f"#{a['index']} {a['element']}" for a in (modes.get("single_anchor_atoms") or []) or [])
-        + "（分别遍历 top(1 原子)、bridge(2 原子)、hollow fcc/hcp/hollow4(3/4 原子) 不等效位点）"
+        + "（分别遍历 top(1 原子)、bridge(2 原子)、hollow fcc/hcp/hollow4(3/4 原子) 不等效位点；"
+        + f"绕表面法向方位角采样 {modes.get('single_azimuth_angles')}°）"
     )
     pairs = modes.get("multi_anchor_pairs") or []
     if pairs:
@@ -1171,13 +1320,21 @@ def summarize_enumeration_markdown(result: dict[str, Any], *, max_rows: int = 40
         lines.append(f"- 因 max_models 限制未输出的去重后有效构型：{result.get('truncated_by_max_models')} 个（可增大 max_models 获取更多）")
     if result.get("rejection_counts"):
         lines.append(f"- 未通过校验统计：{result['rejection_counts']}")
-    lines.append("- 校验内容：吸附物内部成键与模板一致、键长/键角合理、无原子重叠/过短键、吸附物–表面有合理成键接触且不穿入基底、吸附约束（a/b ≥10 Å 等）满足；去重基于 WL 拓扑哈希 + 接触模式/近邻距离/高度取向几何差异。")
+    lines.append(
+        "- 校验内容：吸附物内部成键与模板图同构一致、键长/键角合理、无原子重叠/过短键、吸附物–表面有合理成键接触且不穿入基底、"
+        "吸附约束（a/b ≥10 Å 等）满足；去重先用 WL 拓扑哈希 + 接触模式/近邻距离/高度几何差异快速筛选，"
+        "再用基底对称性允许的空间匹配（元素匹配 + 最小镜像）确认是否真实重复，避免同距离分布但取向不同的构型被误合并。"
+    )
+    lines.append(
+        "- 优先级标注：按是否包含默认锚定原子、锚定元素是否 H、是否多位点双锚定、接触数、吸附高度与拓扑提示计算 "
+        "`chemistry_score`，并标注 `priority=recommended`（优先推荐，组内优先排序）或 `extended`（扩展构型，仍保留以保持完备性）。"
+    )
     cands = result.get("candidates") or []
     if cands:
         lines.append("")
         lines.append("### 已构建的多样化吸附构型（遍历不等效位点 × 单/多位点）")
-        lines.append("| # | 模式 | 位点 | 类 | 锚定原子 | 表面成键接触 | 最低高度(Å) | roll(°) | 文件 |")
-        lines.append("| --- | --- | --- | --- | --- | ---: | ---: | ---: | --- |")
+        lines.append("| # | 模式 | 位点 | 类 | 锚定原子 | 接触 | 最低高度(Å) | 取向(方位/roll)° | 优先级/评分 | 文件 |")
+        lines.append("| --- | --- | --- | --- | --- | ---: | ---: | --- | --- | --- |")
         for c in cands[:max_rows]:
             anchors = c.get("anchor_atoms") or []
             anchor_els = c.get("anchor_elements") or []
@@ -1187,10 +1344,14 @@ def summarize_enumeration_markdown(result: dict[str, Any], *, max_rows: int = 40
             low_h = c.get("lowest_adsorbate_height_above_top")
             if low_h is None:
                 low_h = c.get("min_adsorbate_surface_distance")
+            az_text = "—" if c.get("azimuth_deg") is None else f"{float(c.get('azimuth_deg') or 0):g}"
+            roll_text = f"{float(c.get('roll_deg') or 0):g}"
+            prio = str(c.get("priority") or "extended")
+            prio_text = ("推荐" if prio == "recommended" else "扩展") + f"/{float(c.get('chemistry_score') or 0):g}"
             lines.append(
                 f"| {c.get('id')} | {c.get('mode')} | {labels_text} | {classes_text} | {anchor_text} | "
-                f"{c.get('n_surface_bonds')} | {float(low_h or 0):.3f} | "
-                f"{float(c.get('roll_deg') or 0):g} | {c.get('relative_file') or '（未写文件）'} |"
+                f"{c.get('n_surface_bonds')} | {float(low_h or 0):.3f} | {az_text}/{roll_text} | {prio_text} | "
+                f"{c.get('relative_file') or '（未写文件）'} |"
             )
         if len(cands) > max_rows:
             lines.append(f"| … | 其余 {len(cands) - max_rows} 个构型见 summary.json / 工具数据 | | | | | | | |")

@@ -109,7 +109,7 @@ _SUMMARY_KEYS = (
     "melting_temperature", "timestep_fs", "source", "elements", "formula", "category",
     "rmax", "dr", "pairs", "partial", "steps", "stages", "preparation_temperature", "equilibration_temperature",
     "site_types", "site_type", "modes", "anchor_elements", "multi_pairs", "max_models", "roll_angles",
-    "dedupe_tolerance", "adsorbate_indices", "input_dir", "tol", "bond_factor", "open_count",
+    "azimuth_angles", "dedupe_tolerance", "adsorbate_indices", "input_dir", "tol", "bond_factor", "open_count",
 )
 
 

@@ -16,7 +16,8 @@ from typing import Any, Sequence
 import numpy as np
 from ase import Atoms
 from ase.data import atomic_numbers, covalent_radii
-from ase.neighborlist import neighbor_list
+from ase.neighborlist import neighbor_list  # noqa: F401  (保留给 _bond_pairs 兼容/回退)
+from scipy.optimize import linear_sum_assignment
 
 from . import audit, structure
 from .io import fixed_mask, full_formula
@@ -26,6 +27,34 @@ STRONG_OVERLAP_FACTOR = audit.STRONG_OVERLAP_FACTOR
 WARN_OVERLAP_FACTOR = audit.WARN_OVERLAP_FACTOR
 # 金属–吸附物成键通常接近共价半径和（~0.9–1.05×）；< 0.85×半径和视为明显压缩/过短接触
 SURFACE_CONTACT_MIN_FACTOR = 0.85
+
+
+def surface_symmetry_ops(atoms: Atoms, symprec: float = 0.05) -> tuple[list[tuple[np.ndarray, np.ndarray]], str]:
+    """返回周期结构（如 slab 基底）的 spglib 对称操作 [(R(3,3), t(3)), ...]；失败时回退恒等操作。"""
+    try:
+        import spglib  # noqa: PLC0415
+
+        cell = np.asarray(atoms.cell.array, dtype=float)
+        frac = np.asarray(atoms.get_scaled_positions(wrap=True), dtype=float)
+        numbers = [int(z) for z in atoms.get_atomic_numbers()]
+        try:
+            dataset = spglib.get_symmetry_dataset((cell, frac, numbers), symprec=float(symprec))
+        except Exception:
+            dataset = spglib.get_symmetry_dataset(cell=(cell, frac, numbers), symprec=float(symprec))
+        if dataset is None:
+            raise RuntimeError("spglib 未返回对称性数据")
+        rotations = dataset.get("rotations") if isinstance(dataset, dict) else getattr(dataset, "rotations", None)
+        translations = dataset.get("translations") if isinstance(dataset, dict) else getattr(dataset, "translations", None)
+        if rotations is None or translations is None:
+            raise RuntimeError("对称性数据缺少 rotations/translations")
+        ops: list[tuple[np.ndarray, np.ndarray]] = []
+        for R, t in zip(np.asarray(rotations, dtype=float), np.asarray(translations, dtype=float)):
+            ops.append((np.asarray(R, dtype=float), np.asarray(t, dtype=float)))
+        if not ops:
+            raise RuntimeError("无对称操作")
+        return ops, "spglib"
+    except Exception:
+        return [(np.eye(3, dtype=float), np.zeros(3, dtype=float))], "identity-fallback"
 
 
 def _radii(symbol: str) -> float:
@@ -141,6 +170,89 @@ def _wl_graph_hash(symbols: Sequence[str], adjacency: Sequence[Sequence[int]], r
     return digest, distinct
 
 
+def graph_isomorphic(
+    symbols_a: Sequence[str], adj_a: Sequence[Sequence[int]],
+    symbols_b: Sequence[str], adj_b: Sequence[Sequence[int]],
+) -> tuple[bool, dict[int, int] | None]:
+    """带元素标签的图同构（WL 颜色细化 + 回溯），返回 (是否同构, A→B 节点映射)。"""
+    n = len(symbols_a)
+    if n != len(symbols_b):
+        return False, None
+    if sorted(symbols_a) != sorted(symbols_b):
+        return False, None
+    adj_sets_a = [set(int(j) for j in adj_a[i]) for i in range(n)]
+    adj_sets_b = [set(int(j) for j in adj_b[i]) for i in range(n)]
+    if sum(len(s) for s in adj_sets_a) != sum(len(s) for s in adj_sets_b):
+        return False, None
+    colors_a: list[Any] = [f"{symbols_a[i]}:{len(adj_sets_a[i])}" for i in range(n)]
+    colors_b: list[Any] = [f"{symbols_b[i]}:{len(adj_sets_b[i])}" for i in range(n)]
+    if sorted(colors_a) != sorted(colors_b):
+        return False, None
+    rounds = max(2, min(8, n))
+    for _ in range(rounds):
+        sig_a = [
+            (symbols_a[i], colors_a[i], tuple(sorted(colors_a[j] for j in adj_sets_a[i])))
+            for i in range(n)
+        ]
+        sig_b = [
+            (symbols_b[i], colors_b[i], tuple(sorted(colors_b[j] for j in adj_sets_b[i])))
+            for i in range(n)
+        ]
+        vocab: dict[Any, int] = {}
+
+        def _encode(sigs: Sequence[Any]) -> list[int]:
+            encoded: list[int] = []
+            for sig in sigs:
+                if sig not in vocab:
+                    vocab[sig] = len(vocab)
+                encoded.append(vocab[sig])
+            return encoded
+
+        new_a = _encode(sig_a)
+        new_b = _encode(sig_b)
+        if sorted(new_a) != sorted(new_b):
+            return False, None
+        if new_a == colors_a and new_b == colors_b:
+            break
+        colors_a, colors_b = new_a, new_b
+    freq_b: dict[Any, int] = {}
+    for c in colors_b:
+        freq_b[c] = freq_b.get(c, 0) + 1
+    order = sorted(range(n), key=lambda i: (freq_b.get(colors_a[i], 0), -len(adj_sets_a[i]), i))
+    candidates_b: dict[int, list[int]] = {
+        i: [j for j in range(n) if colors_b[j] == colors_a[i] and len(adj_sets_b[j]) == len(adj_sets_a[i])]
+        for i in range(n)
+    }
+    mapping: dict[int, int] = {}
+    used: set[int] = set()
+
+    def _backtrack(pos: int) -> bool:
+        if pos == n:
+            return True
+        a = order[pos]
+        for b in candidates_b[a]:
+            if b in used:
+                continue
+            ok = True
+            for am, bm in mapping.items():
+                if (am in adj_sets_a[a]) != (bm in adj_sets_b[b]):
+                    ok = False
+                    break
+            if not ok:
+                continue
+            mapping[a] = b
+            used.add(b)
+            if _backtrack(pos + 1):
+                return True
+            del mapping[a]
+            used.remove(b)
+        return False
+
+    if not _backtrack(0):
+        return False, None
+    return True, dict(mapping)
+
+
 def compute_topology(atoms: Atoms, bond_factor: float = BOND_FACTOR) -> dict[str, Any]:
     """计算空间结构拓扑（成键图、键长/键角统计、连通性、环秩、重叠、WL 哈希）。"""
     n = len(atoms)
@@ -156,11 +268,37 @@ def compute_topology(atoms: Atoms, bond_factor: float = BOND_FACTOR) -> dict[str
     }
     if n == 0:
         return result
-    bonds = _bond_pairs(atoms, symbols, bond_factor)
+    # 距离矩阵只计算一次（最小镜像/周期）：同时用于成键判定、最短间距与重叠检查
+    dmat, mic_used = _distance_matrix_mic(atoms)
+    pos_all = np.asarray(atoms.positions, dtype=float)
+    cell_all = np.asarray(atoms.cell.array, dtype=float) if structure.has_valid_cell(atoms) else None
+    inv_cell_all = None
+    if mic_used and cell_all is not None:
+        try:
+            inv_cell_all = np.linalg.inv(cell_all)
+        except Exception:
+            inv_cell_all = None
+    bonds: list[dict[str, Any]] = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            d = float(dmat[i, j])
+            if d <= 0.35 or d > bond_threshold(symbols[i], symbols[j], bond_factor):
+                continue
+            vec = pos_all[j] - pos_all[i]
+            if inv_cell_all is not None:
+                try:
+                    df = vec @ inv_cell_all
+                    df -= np.round(df)
+                    vec = df @ cell_all
+                except Exception:
+                    pass
+            a, b = symbols[i], symbols[j]
+            pair = f"{a}–{b}" if a <= b else f"{b}–{a}"
+            bonds.append({"i": i, "j": j, "pair": pair, "distance": d, "vector": np.asarray(vec, dtype=float)})
     adjacency: list[list[int]] = [[] for _ in range(n)]
     adj_vectors: list[dict[int, np.ndarray]] = [dict() for _ in range(n)]
     bond_groups: dict[str, dict[str, Any]] = {}
-    # 邻接（周期结构可能同一对原子有多个镜像键，这里每个无序原子对一个最近键，保持分子图简单）
+    # 邻接（每个无序原子对保留最近镜像键，保持分子图简单）
     for b in bonds:
         i, j, d = b["i"], b["j"], b["distance"]
         vec = b["vector"]
@@ -174,8 +312,7 @@ def compute_topology(atoms: Atoms, bond_factor: float = BOND_FACTOR) -> dict[str
         g["max"] = max(g["max"], d)
         g["sum"] += d
 
-    # 重叠/过近接触与最短间距（使用最小镜像距离矩阵）
-    dmat, mic_used = _distance_matrix_mic(atoms)
+    # 重叠/过近接触与最短间距（复用已计算的最小镜像距离矩阵）
     min_pair: tuple[int, int, float] | None = None
     overlaps: list[dict[str, Any]] = []
     close_contacts: list[dict[str, Any]] = []
@@ -366,12 +503,13 @@ def validate_adsorbate_topology(
         return {"ok": False, "errors": ["未指定吸附物原子序号"], "warnings": [], "metrics": {}, "topology": {}}
     ads_set = set(ads_idx)
     sub_idx = sorted([i for i in range(n) if i not in ads_set]) if substrate_indices is None else sorted({int(i) for i in substrate_indices if 0 <= int(i) < n and int(i) not in ads_set})
+    sub_set = set(sub_idx)
     symbols = list(atoms.get_chemical_symbols())
     topo = topo if isinstance(topo, dict) and "_bonds_raw" in topo else compute_topology(atoms)
     bonds_raw: list[dict[str, Any]] = topo.get("_bonds_raw") or []
-    # 内部与表面成键
+    # 内部与表面成键（多吸附物场景下 substrate_indices 排除其它吸附物，避免把其它吸附物误当作表面）
     internal_bonds = [b for b in bonds_raw if b["i"] in ads_set and b["j"] in ads_set]
-    surface_bonds = [b for b in bonds_raw if (b["i"] in ads_set) != (b["j"] in ads_set)]
+    surface_bonds = [b for b in bonds_raw if (b["i"] in ads_set and b["j"] in sub_set) or (b["j"] in ads_set and b["i"] in sub_set)]
     internal_adj: dict[int, list[int]] = {i: [] for i in ads_idx}
     for b in internal_bonds:
         internal_adj[b["i"]].append(b["j"])
@@ -412,26 +550,58 @@ def validate_adsorbate_topology(
             t_symbols = list(mol_plain.get_chemical_symbols())
             t_bonds = _bond_pairs(mol_plain, t_symbols, BOND_FACTOR)
             t_pair_counts: dict[str, int] = {}
+            t_adj: list[list[int]] = [[] for _ in range(len(t_symbols))]
+            t_bond_lengths: dict[tuple[int, int], float] = {}
             for b in t_bonds:
                 key = b["pair"]
                 t_pair_counts[key] = t_pair_counts.get(key, 0) + 1
+                t_adj[b["i"]].append(b["j"])
+                t_adj[b["j"]].append(b["i"])
+                t_bond_lengths[(min(b["i"], b["j"]), max(b["i"], b["j"]))] = float(b["distance"])
             a_pair_counts: dict[str, int] = {}
             for b in internal_bonds:
                 key = b["pair"]
                 a_pair_counts[key] = a_pair_counts.get(key, 0) + 1
+            a_adj: list[list[int]] = [[] for _ in range(len(ads_idx))]
+            local_of = {atom_i: local_i for local_i, atom_i in enumerate(ads_idx)}
+            for b in internal_bonds:
+                li, lj = local_of[b["i"]], local_of[b["j"]]
+                a_adj[li].append(lj)
+                a_adj[lj].append(li)
+            a_symbols = [symbols[i] for i in ads_idx]
+            iso_ok, mapping = graph_isomorphic(t_symbols, t_adj, a_symbols, a_adj)
+            max_bond_dev: float | None = None
+            if iso_ok and mapping:
+                devs: list[float] = []
+                for b in internal_bonds:
+                    li, lj = local_of[b["i"]], local_of[b["j"]]
+                    ti, tj = mapping[li], mapping[lj]
+                    tkey = (min(ti, tj), max(ti, tj))
+                    if tkey in t_bond_lengths:
+                        devs.append(abs(float(b["distance"]) - t_bond_lengths[tkey]))
+                if devs:
+                    max_bond_dev = max(devs)
+                    if max_bond_dev > 0.40:
+                        warnings.append(
+                            f"吸附物内部键长相对模板 {name} 最大偏差 {max_bond_dev:.2f} Å（可能发生明显键长畸变）"
+                        )
             template_info = {
                 "name": name, "formula": full_formula(t_symbols), "natoms": len(mol_plain),
                 "bond_count": len(t_bonds), "pair_counts": t_pair_counts,
                 "actual_bond_count": len(internal_bonds), "actual_pair_counts": a_pair_counts,
+                "graph_isomorphic": bool(iso_ok), "max_bond_length_deviation": round(max_bond_dev, 4) if max_bond_dev is not None else None,
             }
             t_formula = full_formula(t_symbols)
-            a_formula = full_formula([symbols[i] for i in ads_idx])
+            a_formula = full_formula(a_symbols)
             if len(mol_plain) != len(ads_idx):
                 errors.append(f"吸附物原子数（{len(ads_idx)}）与模板 {name}（{len(mol_plain)}）不一致")
             elif t_formula != a_formula:
                 errors.append(f"吸附物元素组成（{a_formula}）与模板 {name}（{t_formula}）不一致")
-            elif t_pair_counts != a_pair_counts:
-                errors.append(f"吸附物内部成键拓扑与模板 {name} 不一致：期望 {t_pair_counts}，实际 {a_pair_counts}")
+            elif not iso_ok:
+                if t_pair_counts != a_pair_counts:
+                    errors.append(f"吸附物内部成键拓扑与模板 {name} 不一致：期望 {t_pair_counts}，实际 {a_pair_counts}")
+                else:
+                    errors.append(f"吸附物内部成键连接关系与模板 {name} 不一致（键对数量相同但图同构校验失败）")
         except Exception as exc:  # noqa: BLE001
             warnings.append(f"未能读取吸附物模板进行内部拓扑比对：{exc}")
     # 3) 内部键长（与模板/合理范围）与内部键角（压缩键 < 0.75×共价半径和视为不合理）
@@ -459,16 +629,23 @@ def validate_adsorbate_topology(
                 f"吸附物内部键角异常：中心 #{row.get('center')}({row.get('center_element')}) "
                 f"键角 {row.get('angle')}°（合理范围 {row.get('bounds')}）"
             )
-    # 4) 重叠/过近接触（吸附物涉及的）
+    # 4) 重叠/过近接触（吸附物涉及的；多吸附物时只统计与自身或真实基底相关的对）
+    def _pair_involves_ads(a_idx0: int, b_idx0: int) -> bool:
+        if a_idx0 in ads_set and (b_idx0 in ads_set or b_idx0 in sub_set):
+            return True
+        if b_idx0 in ads_set and (a_idx0 in ads_set or a_idx0 in sub_set):
+            return True
+        return False
+
     ads_overlaps = []
     for ov in topo.get("overlaps") or []:
-        if (int(ov["i"]) - 1) in ads_set or (int(ov["j"]) - 1) in ads_set:
+        if _pair_involves_ads(int(ov["i"]) - 1, int(ov["j"]) - 1):
             ads_overlaps.append(ov)
     for ov in ads_overlaps[:6]:
         errors.append(f"吸附物与其它原子存在严重重叠：#{ov['i']}({ov['elements'][0]})–#{ov['j']}({ov['elements'][1]}) = {ov['distance']:.3f} Å")
     ads_close = []
     for cc in topo.get("close_contacts") or []:
-        if (int(cc["i"]) - 1) in ads_set or (int(cc["j"]) - 1) in ads_set:
+        if _pair_involves_ads(int(cc["i"]) - 1, int(cc["j"]) - 1):
             ads_close.append(cc)
     # 4b) close_contacts 中若属于吸附物-表面或吸附物内部成键，已在键长检查中报错；
     # 仍未覆盖的过近接触也作为错误（吸附模型中 <0.75×共价半径和属于明显过近）
@@ -713,3 +890,251 @@ def configs_are_duplicates(a: dict[str, Any], b: dict[str, Any], tol: float = 0.
     if len(ia) == len(ib) and any(abs(float(x) - float(y)) > 0.05 for x, y in zip(ia, ib)):
         return False
     return True
+
+
+# --------------------------------------------------------------------------- #
+# 多吸附物联合校验
+# --------------------------------------------------------------------------- #
+def validate_adsorbate_groups_topology(
+    atoms: Atoms,
+    groups: Sequence[Sequence[int]],
+    *,
+    species_list: Sequence[str | None] | None = None,
+    atoms_text_list: Sequence[str | None] | None = None,
+    fallback_species: str | None = None,
+    fallback_atoms_text: str | None = None,
+    topo: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """校验多个吸附物基团：各组分别做空间拓扑校验 + 检查吸附物之间的过近/成键冲突。"""
+    n = len(atoms)
+    clean_groups: list[list[int]] = []
+    for g in groups:
+        idxs = sorted({int(i) for i in g if 0 <= int(i) < n})
+        if idxs:
+            clean_groups.append(idxs)
+    if not clean_groups:
+        return {"ok": False, "errors": ["未指定吸附物原子序号"], "warnings": [], "groups": [], "metrics": {}}
+    topo = topo if isinstance(topo, dict) and "_bonds_raw" in topo else compute_topology(atoms)
+    union_ads = {i for g in clean_groups for i in g}
+    substrate_indices = [i for i in range(n) if i not in union_ads]
+    symbols = list(atoms.get_chemical_symbols())
+    errors: list[str] = []
+    warnings: list[str] = []
+    group_results: list[dict[str, Any]] = []
+    for gi, idxs in enumerate(clean_groups):
+        sp = None
+        if species_list is not None and gi < len(species_list):
+            sp = species_list[gi]
+        if not sp:
+            sp = fallback_species
+        txt = None
+        if atoms_text_list is not None and gi < len(atoms_text_list):
+            txt = atoms_text_list[gi]
+        if not txt:
+            txt = fallback_atoms_text
+        res = validate_adsorbate_topology(
+            atoms, idxs, species=sp, atoms_text=txt, substrate_indices=substrate_indices, topo=topo,
+        )
+        group_results.append(res)
+        label = f"吸附物#{gi + 1}(#{idxs[0] + 1}–#{idxs[-1] + 1})"
+        for e in res.get("errors") or []:
+            errors.append(f"{label}：{e}")
+        for w in res.get("warnings") or []:
+            warnings.append(f"{label}：{w}")
+    # 吸附物–吸附物之间的相互作用 / 碰撞
+    group_of: dict[int, int] = {}
+    for gi, idxs in enumerate(clean_groups):
+        for i in idxs:
+            group_of[i] = gi
+    overlap_pairs: set[tuple[int, int]] = set()
+    for b in topo.get("_bonds_raw") or []:
+        i, j = b["i"], b["j"]
+        gi, gj = group_of.get(i), group_of.get(j)
+        if gi is None or gj is None or gi == gj:
+            continue
+        rsum = _radii(symbols[i]) + _radii(symbols[j])
+        d = float(b["distance"])
+        if d < WARN_OVERLAP_FACTOR * rsum:
+            overlap_pairs.add((gi, gj))
+            errors.append(
+                f"不同吸附物原子过近/碰撞：吸附物#{gi + 1} #{i + 1}({symbols[i]}) – 吸附物#{gj + 1} #{j + 1}({symbols[j]}) = "
+                f"{d:.3f} Å（共价半径和 {rsum:.3f} Å，< 0.75×半径和）"
+            )
+        else:
+            warnings.append(
+                f"不同吸附物之间存在较近接触/可能成键：吸附物#{gi + 1} #{i + 1}({symbols[i]}) – "
+                f"吸附物#{gj + 1} #{j + 1}({symbols[j]}) = {d:.3f} Å（判键阈值内）"
+            )
+    inter_distances: list[dict[str, Any]] = []
+    for gi in range(len(clean_groups)):
+        for gj in range(gi + 1, len(clean_groups)):
+            try:
+                dmat = _pair_distances(atoms, clean_groups[gi], clean_groups[gj])
+                if dmat.size == 0:
+                    continue
+                flat = int(np.argmin(dmat))
+                li, lj = divmod(flat, dmat.shape[1])
+                ai, aj = clean_groups[gi][li], clean_groups[gj][lj]
+                dmin = float(dmat[li, lj])
+                rsum = _radii(symbols[ai]) + _radii(symbols[aj])
+                inter_distances.append({
+                    "groups": [gi + 1, gj + 1],
+                    "min_distance": round(dmin, 4),
+                    "pair": [ai + 1, aj + 1],
+                    "elements": [symbols[ai], symbols[aj]],
+                    "radius_sum": round(rsum, 4),
+                    "too_close": bool(dmin < WARN_OVERLAP_FACTOR * rsum),
+                })
+                # 若无成键边记录但已非常接近（例如 < 0.35 Å 被排除成键），补充碰撞错误
+                if dmin < 0.6 and (gi, gj) not in overlap_pairs and (gj, gi) not in overlap_pairs:
+                    errors.append(
+                        f"不同吸附物间距过近：吸附物#{gi + 1} #{ai + 1}({symbols[ai]}) – 吸附物#{gj + 1} #{aj + 1}({symbols[aj]}) = {dmin:.3f} Å"
+                    )
+            except Exception:
+                continue
+    return {
+        "ok": not errors,
+        "errors": errors,
+        "warnings": warnings,
+        "groups": group_results,
+        "metrics": {
+            "n_adsorbates": len(clean_groups),
+            "adsorbate_indices": [[i + 1 for i in g] for g in clean_groups],
+            "inter_group_distances": inter_distances,
+        },
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 对称性/空间位置敏感的精确重复判定
+# --------------------------------------------------------------------------- #
+def _symbol_matched_max_distance(
+    frac_a: np.ndarray, symbols_a: Sequence[str],
+    frac_b: np.ndarray, symbols_b: Sequence[str], cell: np.ndarray,
+) -> float:
+    """按元素分组用匈牙利算法匹配两组分数坐标，返回最大匹配距离（最小镜像）。"""
+    if len(symbols_a) != len(symbols_b):
+        return float("inf")
+    if sorted(symbols_a) != sorted(symbols_b):
+        return float("inf")
+    max_d = 0.0
+    for el in sorted(set(symbols_a)):
+        ia = [i for i, s in enumerate(symbols_a) if s == el]
+        ib = [j for j, s in enumerate(symbols_b) if s == el]
+        if len(ia) != len(ib):
+            return float("inf")
+        diff = frac_a[ia][:, None, :] - frac_b[ib][None, :, :]
+        diff -= np.round(diff)
+        dists = np.linalg.norm(diff @ cell, axis=-1)
+        rows, cols = linear_sum_assignment(dists)
+        if rows.size:
+            max_d = max(max_d, float(dists[rows, cols].max()))
+    return max_d
+
+
+def adsorbate_spatial_rmsd(
+    atoms_a: Atoms, adsorbate_indices_a: Sequence[int],
+    atoms_b: Atoms, adsorbate_indices_b: Sequence[int],
+    *,
+    sym_ops: Sequence[tuple[np.ndarray, np.ndarray]] | None = None,
+    symprec: float = 0.05,
+) -> float:
+    """对称性允许的吸附物空间匹配最大距离（Å）。
+
+    - 要求两结构原子数/晶胞一致、基底框架基本一致（允许同素异形原子顺序不同，通过元素匹配）；
+    - 若提供基底对称操作 sym_ops（否则对基底 A 现算），把 A 的吸附物分数坐标按对称操作变换后
+      与 B 的吸附物按元素做最小距离匹配（匈牙利算法 + 周期最小镜像）；
+    - 返回所有对称操作中的最小“最大匹配距离”；框架/晶胞不一致时返回 inf。
+    """
+    n = len(atoms_a)
+    if n != len(atoms_b) or n == 0:
+        return float("inf")
+    if not (structure.has_valid_cell(atoms_a) and structure.has_valid_cell(atoms_b)):
+        return float("inf")
+    cell = np.asarray(atoms_a.cell.array, dtype=float)
+    cell_b = np.asarray(atoms_b.cell.array, dtype=float)
+    if cell.shape != (3, 3) or cell_b.shape != (3, 3) or not np.allclose(cell, cell_b, atol=2e-3):
+        return float("inf")
+    try:
+        inv_cell = np.linalg.inv(cell)
+    except Exception:
+        return float("inf")
+    ads_a = sorted({int(i) for i in adsorbate_indices_a if 0 <= int(i) < n})
+    ads_b = sorted({int(i) for i in adsorbate_indices_b if 0 <= int(i) < n})
+    if not ads_a or len(ads_a) != len(ads_b):
+        return float("inf")
+    syms = list(atoms_a.get_chemical_symbols())
+    syms_b = list(atoms_b.get_chemical_symbols())
+    if sorted(syms[i] for i in ads_a) != sorted(syms_b[i] for i in ads_b):
+        return float("inf")
+    if sorted(syms) != sorted(syms_b):
+        return float("inf")
+    sub_a = [i for i in range(n) if i not in set(ads_a)]
+    sub_b = [i for i in range(n) if i not in set(ads_b)]
+    frac_a_all = np.asarray(atoms_a.positions, dtype=float) @ inv_cell
+    cell_b_inv = np.linalg.inv(cell_b)
+    frac_b_all = np.asarray(atoms_b.positions, dtype=float) @ cell_b_inv
+    # 基底必须处于同一框架（直接匹配，不允许旋转/平移）；否则视为不同晶胞/框架构型
+    sub_syms_a = [syms[i] for i in sub_a]
+    sub_syms_b = [syms_b[i] for i in sub_b]
+    if sorted(sub_syms_a) != sorted(sub_syms_b):
+        return float("inf")
+    sub_max = _symbol_matched_max_distance(frac_a_all[sub_a], sub_syms_a, frac_b_all[sub_b], sub_syms_b, cell)
+    if not math.isfinite(sub_max) or sub_max > 0.15:
+        return float("inf")
+    frac_ads_a = frac_a_all[ads_a]
+    frac_ads_b = frac_b_all[ads_b]
+    syms_ads_a = [syms[i] for i in ads_a]
+    syms_ads_b = [syms_b[i] for i in ads_b]
+    if sym_ops is None:
+        ops, _method = surface_symmetry_ops(atoms_a[sub_a], symprec=symprec)
+    else:
+        ops = list(sym_ops)
+    if not ops:
+        ops = [(np.eye(3), np.zeros(3))]
+    best = float("inf")
+    for R, t in ops:
+        R = np.asarray(R, dtype=float)
+        t = np.asarray(t, dtype=float).reshape(3)
+        frac_t = frac_ads_a @ R.T + t[None, :]
+        dmax = _symbol_matched_max_distance(frac_t, syms_ads_a, frac_ads_b, syms_ads_b, cell)
+        if math.isfinite(dmax) and dmax < best:
+            best = dmax
+            if best <= 1e-4:
+                break
+    return best
+
+
+def structures_are_duplicates(
+    atoms_a: Atoms, adsorbate_indices_a: Sequence[int],
+    atoms_b: Atoms, adsorbate_indices_b: Sequence[int],
+    *,
+    desc_a: dict[str, Any] | None = None,
+    desc_b: dict[str, Any] | None = None,
+    tol: float = 0.25,
+    symprec: float = 0.05,
+    sym_ops: Sequence[tuple[np.ndarray, np.ndarray]] | None = None,
+) -> bool:
+    """精确重复判定：先用拓扑/几何描述符快速筛选，再用对称性允许的空间匹配确认真实重复。
+
+    - 描述符不一致 → 直接判定不重复；
+    - 描述符一致时，用 `adsorbate_spatial_rmsd` 在基底对称操作下做元素匹配：
+      * 对称等价构型或吸附物位置几乎一致（max 匹配距离 ≤ tol）→ 重复；
+      * 距离分布相同但空间取向/位置明显不同（max 匹配距离 > tol）→ 不重复，避免误合并；
+      * 若因晶胞/框架无法空间比较（返回 inf）→ 保守回退为描述符结论。
+    """
+    if desc_a is None:
+        desc_a = adsorption_descriptor(atoms_a, adsorbate_indices_a)
+    if desc_b is None:
+        desc_b = adsorption_descriptor(atoms_b, adsorbate_indices_b)
+    if not configs_are_duplicates(desc_a, desc_b, tol=tol):
+        return False
+    try:
+        rmsd = adsorbate_spatial_rmsd(
+            atoms_a, adsorbate_indices_a, atoms_b, adsorbate_indices_b, sym_ops=sym_ops, symprec=symprec,
+        )
+    except Exception:
+        return True
+    if not math.isfinite(rmsd):
+        return True
+    return bool(rmsd <= float(tol) + 1e-6)
