@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>建模助手 · 3D Viewer</title>
+<style>
+  :root {
+    --surface: #17191F;
+    --canvas: #17191F;
+    --panel: rgba(28, 31, 40, 0.94);
+    --text: #F2F4F8;
+    --muted: #8B93A3;
+    --border: #2A303B;
+    --accent: #0A84FF;
+    --accent-soft: #122A42;
+    --select: #FFB020;
+    --fixed: #64D2FF;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--surface); color: var(--text);
+    font-family: "Microsoft YaHei UI", "Segoe UI", "PingFang SC", system-ui, sans-serif;
+    user-select: none; -webkit-font-smoothing: antialiased;
+  }
+  #stage { position: absolute; inset: 0; }
+  #viewer { position: absolute; inset: 0; background: var(--canvas); }
+  .glass {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.35);
+  }
+  #empty {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 7px;
+    pointer-events: none; padding: 24px; text-align: center;
+  }
+  #empty .orb {
+    position: relative; width: 92px; height: 92px; margin-bottom: 18px; border-radius: 50%;
+    background: radial-gradient(circle at 32% 26%, #9CCBFF, #1E5AA8 45%, #0A2A4A 100%);
+    box-shadow: inset -12px -14px 26px rgba(0, 0, 0, 0.4), 0 18px 50px rgba(10, 132, 255, 0.25);
+    animation: float 5s ease-in-out infinite;
+  }
+  #empty .orb::before, #empty .orb::after {
+    content: ""; position: absolute; border-radius: 50%;
+    border: 1px solid rgba(10, 132, 255, 0.35);
+  }
+  #empty .orb::before { inset: -14px; animation: spin 14s linear infinite; }
+  #empty .orb::after { inset: -26px; border-style: dashed; border-color: rgba(100, 210, 255, 0.3); animation: spin 22s linear infinite reverse; }
+  @keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-7px); } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #empty h2 { font-size: 16px; font-weight: 600; margin: 0; }
+  #empty p { margin: 2px 0 0; font-size: 12px; color: var(--muted); line-height: 1.8; max-width: 350px; }
+  #empty .kbd { display: inline-flex; gap: 7px; margin-top: 14px; align-items: center; font-size: 11px; color: var(--muted); flex-wrap: wrap; justify-content: center; }
+  #empty .kbd b { font-weight: 500; background: #1B1F28; border: 1px solid var(--border); border-radius: 6px; padding: 2px 7px; color: #CDD3DE; }
+
+  #legend {
+    position: absolute; top: 12px; right: 12px; z-index: 5; min-width: 128px; max-width: 190px;
+    padding: 9px 11px 8px; display: none;
+  }
+  #legend.show { display: block; }
+  #legend .head { display: flex; justify-content: space-between; font-size: 9.5px; letter-spacing: 1px; color: var(--muted); text-transform: uppercase; margin-bottom: 6px; font-weight: 600; }
+  #legend .rows { max-height: min(220px, 32vh); overflow-y: auto; }
+  #legend .row { display: flex; align-items: center; gap: 7px; padding: 2.5px 0; font-size: 11px; }
+  #legend .dot { width: 12px; height: 12px; border-radius: 50%; flex: 0 0 12px; border: 1px solid rgba(255,255,255,0.15); background-image: radial-gradient(circle at 30% 25%, rgba(255,255,255,0.65), transparent 62%); }
+  #legend .row b { font-weight: 600; }
+  #legend .row em { margin-left: auto; color: var(--muted); font-style: normal; font-size: 10.5px; }
+  #legend .fixedkey { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); font-size: 10px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  #legend .fixedkey i { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--fixed); box-shadow: 0 0 0 2px rgba(100,210,255,0.18); display: inline-block; }
+
+  #hint {
+    position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 4;
+    padding: 6px 13px; border-radius: 999px; font-size: 10.5px; color: var(--muted); white-space: nowrap;
+    background: var(--panel); border: 1px solid var(--border); transition: opacity .35s ease;
+  }
+  #hint.hide { opacity: 0; }
+  #zoom { position: absolute; right: 12px; bottom: 12px; z-index: 4; display: flex; flex-direction: column; overflow: hidden; border-radius: 10px; }
+  #zoom button { width: 30px; height: 28px; border: none; background: transparent; color: var(--text); font-size: 16px; line-height: 1; cursor: pointer; }
+  #zoom button:hover { background: var(--accent-soft); color: #3D9BFF; }
+  #zoom button + button { border-top: 1px solid var(--border); }
+
+  #pick { position: absolute; left: 12px; bottom: 12px; z-index: 5; padding: 9px 11px; min-width: 156px; display: none; }
+  #pick.show { display: block; }
+  #pick .title { display: flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 600; margin-bottom: 5px; }
+  #pick .title .dot { width: 10px; height: 10px; border-radius: 50%; }
+  #pick .line { display: flex; justify-content: space-between; gap: 14px; font-size: 10.5px; color: var(--muted); padding: 1.5px 0; }
+  #pick .line b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+  #pick .measure { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); font-size: 12px; font-weight: 600; color: var(--select); }
+  #pick .measure small { display: block; font-weight: 400; color: var(--muted); font-size: 10px; margin-top: 2px; }
+  #badge {
+    position: absolute; left: 12px; top: 12px; z-index: 4; display: none; align-items: center; gap: 6px;
+    padding: 5px 10px; border-radius: 999px; font-size: 10.5px; color: #CDD3DE;
+    background: var(--panel); border: 1px solid var(--border);
+  }
+  #badge.show { display: inline-flex; }
+  #badge b { color: #FFB020; font-weight: 600; }
+</style>
+<script src="3Dmol-min.js"></script>
+<script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+</head>
+<body>
+  <div id="stage">
+    <div id="viewer"></div>
+
+    <div id="empty">
+      <div class="orb"></div>
+      <h2>尚未打开结构</h2>
+      <p>从左侧工作区打开 CIF / POSCAR / XYZ 文件，<br>或直接在右侧「智能体」里输入：切 Cu(111) 面、扩胞 2×2×1……</p>
+      <div class="kbd"><b>左键拖动</b> 旋转 <b>滚轮</b> 缩放 <b>右键拖动</b> 平移 <b>点击原子</b> 查看信息</div>
+    </div>
+
+    <aside id="legend" class="glass">
+      <div class="head"><span>元素 / ELEMENTS</span><span id="legendTotal"></span></div>
+      <div class="rows" id="legendRows"></div>
+      <div class="fixedkey" id="legendFixed" style="display:none"><i></i><span>固定原子（F F F）</span></div>
+    </aside>
+
+    <div id="badge" class="glass"></div>
+    <div id="pick" class="glass"></div>
+
+    <div id="zoom" class="glass">
+      <button id="zoomIn" title="放大">+</button>
+      <button id="zoomOut" title="缩小">−</button>
+    </div>
+
+    <div id="hint">左键旋转 · 滚轮缩放 · 右键平移 · 点击原子查看信息</div>
+  </div>
+  <script src="viewer.js"></script>
+</body>
+</html>

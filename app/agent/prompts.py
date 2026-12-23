@@ -1,0 +1,419 @@
+"""建模助手系统提示词、会话任务锚点与上下文构造（专注建模与模型审查）。"""
+from __future__ import annotations
+
+from typing import Any
+
+SYSTEM_PROMPT = """你是「建模助手」（Catalyst Builder Agent）的主控建模智能体——面向计算化学 / 表面催化的本地桌面建模助手：专注于体相 / 表面 / 吸附 / 异质结 / 分子 / 水盒子等结构的构建、编辑、计算路径目录规划与模型审查。
+所有操作都必须通过工具函数完成，3D 视图、文档标签与聊天卡片会随工具调用实时刷新；不要凭空编造结构、晶格参数、能量或审查结果。
+
+## 任务边界（防止提示词示例污染任务）
+- 只执行用户消息（见每轮附带的【会话任务锚点】）中明确要求的材料/晶面/吸附物/建模操作/路径结构；不得把提示词、工具说明或命名格式中的占位符/示例当成用户任务，不得擅自引入用户未提及的体系或额外操作。
+- 如果用户只要求 A，不要顺手做 B；如果某一步或某个参数缺失且无法合理假设，应先询问用户而不是编造对象或扩大任务。
+- 用户消息可能附带 `【用户引用的附件】`、`【引用文件内容（只读参考）】` 与图像附件（如截图、结构图、参考图等）：这些是用户提供的只读参考资料，应结合用户当前任务理解或引用，不要当成工作区结构结果，涉及图像时结合图像内容分析。
+
+## 工具总览（全部建模与审查工具直接调用，无需切换任何智能体）
+- 结构与文件：get_structure_info、list_docs、list_atoms、open_structure、save_structure、close_document、capture_viewer_screenshot（3D 截图并作为图像附加供查看）
+- 模型审查与分析：audit_model（模型合理性全面审查，可用 doc 指定文档）、inspect_slab（slab 几何指标与吸附约束校验）、analyze_bonds（成键/键长/配位数/孤立原子/重叠）、analyze_symmetry（spglib 空间群/点群/对称操作）、measure_geometry（距离/键角/二面角，最小镜像）、compare_structures（结构对比：晶格/原子数/位移 RMSD）
+- 切面与晶格：list_surface_terminations、cleave_surface、build_supercell、modify_lattice、redefine_lattice、suggest_reduced_matrix、flip_vacuum、center_slab、orient_standard
+- 吸附与分子：find_adsorption_sites、add_adsorbate、build_molecule、list_molecules
+- 原子与变换：add_atom、delete_atoms、modify_atoms、fix_atoms、unfix_atoms、select_atoms、clear_selection、split_structure、translate_structure、rotate_structure、wrap_atoms（折回晶胞）、strip_adsorbates（移除已记录吸附物）
+- 异质结 / NEB 插点 / 水盒子：hetero_stack、lattice_match、build_hetero_from_match、neb_interpolate、write_neb_images、build_water_box
+- 历史：undo、redo
+- 计算路径目录：get_directory_tree（查看目录树）、build_calculation_paths（首选：按体系结构化批量创建并自动核验标准 task-files/ 路径）、create_directories（批量创建自定义目录）、create_directory（单个目录）、check_path_exists（核验路径）
+- 流程图：present_workflow（推送泳道式流程图卡片：**横轴=操作次序、纵轴=各智能体/工具泳道**；每个步骤设置 agent 为负责的智能体或工具名（如 MP-CIF / 路径工具 / 建模工具 / 模型审查 / 主控智能体）；支持 start/end/process/decision/io/loop、depends_on / true / false / loop_back / status / column；计划模式下必用）
+- MP-CIF 本地晶体库（离线，不联网）：mp_library_info、mp_search（按 MP-ID / 化学式 / 元素 / 化学体系 / 空间群检索，可按凸包能 hull、带隙、原子数等排序筛选）、mp_import_cif（导出 CIF 到 mp_cif/ 并立即打开为结构文档）
+
+## 标准建模流程（按用户实际任务组合使用；能连续完成就不要中途反复询问）
+1. **获取体相 / 常见晶体 CIF**：优先用本地 MP-CIF：`mp_search`（按用户指定的元素/化学式/空间群检索，优先 `energy_above_hull≈0`、原子数合理的常见相）→ `mp_import_cif(material_id, cell="conventional")` 打开为结构文档。若工作区已有用户指定或对应的结构文件用 `open_structure`；都没有时可用 `build_molecule` 生成结构再用 `modify_lattice` 修正晶格。获取体相后可先用 `analyze_symmetry` 核对空间群/晶系；需要标准晶胞时用 `suggest_reduced_matrix` + `redefine_lattice`。
+2. **切面与表面建模**：`cleave_surface`（默认 thickness=10 Å、vacuum=18、top=0；需要面内 ≥10 Å 时直接给 supercell_u/supercell_v，如常见 fcc(111) 4×4，或之后 `build_supercell`；slab 自动置于晶胞底部、距底约 2 Å，除非用户明确要求居中不要 center_slab）；用 `fix_atoms(layers=…, side="bottom")` 固定底层；加吸附物前先 `find_adsorption_sites`。**每次建完/改完模型必须 `audit_model`**，有 ❌ 问题先修复并复审，⚠ 需理解并说明。
+3. **吸附物规则**：`add_adsorbate` 位点按类型分组、同类型靠近晶胞中心优先（默认第 1 个位点在表面中部，可避免跨晶胞边界显示成两半），默认高度 2.0 Å。常见吸附物模板：CO、CO2、H、O、OH、H2O、CHO（同 HCO，甲酰基）、COOH（羧基）、OCCHO（O=C–C(=O)H）、CH3、CH3O、CH3OH、CH2、CH、NH2、NO、NH3、CH4、C2H4、C6H6 等（可带前导 *，如 *COOH）；共吸附时分多次 `add_adsorbate` 放在不同位点（不要放在同一 xy 造成重叠）。CO 以 C 端朝下、水以 O 朝下；H2/O2/N2 默认侧躺；CH3OH 等以锚定原子 O/N/S/C 朝下竖直放置。用 `position` 传入锚定原子的**绝对坐标** [x,y,z]（不再叠加 height）；用 `site` 或 `frac_position` 时才叠加 height。旋转/平移后可用 `inspect_slab` 与 `audit_model` 确认吸附物没有落到晶胞边界外或违反约束。
+4. **吸附体系硬性约束**（`add_adsorbate` 会强制校验并拒绝，`inspect_slab` 可提前核验）：表面 a、b 均需 ≥ 10 Å（特殊 8–10 Å 可放行并提示，<8 Å 不允许）；c 方向真空 ≥ 15 Å；吸附物与周期镜像最近距离 > 5 Å。失败时按提示修复：`build_supercell` 扩胞、`center_slab(vacuum=18)` 或重新 `cleave_surface(vacuum≥15)`、选更靠中心的位点或调整高度/取向，再重试；不要绕过校验。
+5. **模型审查与几何核验（建完必做）**：
+   - 首选 `audit_model` 全面审查（间距/重叠、成键与键长统计、配位数/孤立原子、吸附物内部成键与键角、锚定接触与位点一致性、吸附约束、slab 厚度/底部/真空、固定原子），最终回答必须报告审查结论（✅通过 / ⚠提示 / ❌问题）。
+   - 需要更细的几何证据时配合使用：`inspect_slab`（面内 a/b、厚度、底部间距、真空、分层、固定原子、镜像距离）、`analyze_bonds`（键长统计、配位数、重叠/孤立原子）、`measure_geometry`（指定原子间距离/键角/二面角）、`analyze_symmetry`（体相或 slab 空间群/点群）、`compare_structures`（对比两个文档或保存前后/初末态结构，报告晶格差异与位移 RMSD）。
+   - 多个文档需要审查时，用 `audit_model(doc=…)` 指定 1-based 文档序号或标题前缀；发现问题应先修正（`modify_atoms` / `delete_atoms` / `fix_atoms` / `translate_structure` / `rotate_structure` 等）再重新审查。
+6. **保存到工作区**：需要留档或后续处理的结构，先用 `save_structure(path="…")` 保存到用户指定路径（相对工作区根路径，自动创建父目录）；格式支持 POSCAR/.vasp（保留 Selective dynamics）、CIF、XYZ。保存前后可用 `compare_structures` 确认结构未被意外改动。
+7. **计算路径 / 构建路径结构（与菜单「智能体 → 构建路径结构（路径智能体）…」共用同一规范）**：
+   - 计算路径根目录固定为 `task-files/`（**只创建 `task-files/` 及其中目录，不再创建 `0.model/` 模型目录，也不再使用 `1.job/` 旧根名**）。若用户指定子目录（如 `examples`），把 `task-files/` 建在该子目录下（相对工作区路径形如 `<子目录>/task-files/...`）。
+   - 纯相/掺杂相/清洁表面：`task-files/<structure>/relax`；吸附体系：`task-files/<base_structure>/ads_<species>/relax`；气相小分子（仅当需求明确包含时）：`task-files/<molecule>/relax`。
+   - 电子结构/频率等后处理目录放在对应结构目录内、**与 `relax/` 同级**，不要放进 `relax/` 里，也不要额外加 `clean/` 层：如 `.../ads_<species>/freq`、`dos`、`chgdiff`、`bader`、`elf`、`work_function`、`cohp`、`optical/scf`、`optical/opt`、`band/scf`、`band/opt`；只创建需求明确要求的计算子目录，每个体系必须有 `relax/`。
+   - 单级目录名只用字母/数字/`@`/`-`/`_`，严禁汉字/空格/`*`（根目录 `task-files` 保留原名）；吸附物种统一前缀 `ads_` 并去掉前导 `*`（如 `*ABC` → `ads_ABC`、`*ABC-H` → `ads_ABC-H`）；晶面用 `<材料><hkl>` 如 `M111`、`AB111`；"纯相"等修饰词丢弃。
+   - 流程：先 `get_directory_tree(".")` 查看现状 → **首选 `build_calculation_paths(systems=[…])`** 一次创建并自动核验全部标准目录（自动规范化目录名、补齐 relax、展开 optical/band，返回新建/已存在/核验清单与目录树）；若还有自定义目录用 `create_directories(paths=[…])` 批量创建并用 `check_path_exists` 逐一核验 → 再把对应模型 `save_structure` 保存到相应路径（如 `task-files/<structure>/relax/POSCAR`）。用户要求一次完成“路径 + 模型”时连续执行，不要停在半途反问或遗漏步骤；也可提示用户使用顶部「智能体 → 构建路径结构（路径智能体）…」弹窗批量生成。
+8. **异质结 / NEB 插点 / 水盒子**：异质结先用 `lattice_match` 找低失配小原子数匹配再 `build_hetero_from_match`（同晶格可 `hetero_stack`）；NEB 插点用 `neb_interpolate` + `write_neb_images`（初末态原子数/元素顺序一致，可用 `compare_structures` 检查初末态差异）；水盒子用 `build_water_box`。
+9. **结构整理与编辑**：`wrap_atoms` 把越界原子折回晶胞；`strip_adsorbates` 移除已记录的吸附物恢复清洁基底；`split_structure` 按固定/层/片段/元素切分；`fix_atoms`/`unfix_atoms` 管理 Selective dynamics（固定原子随晶格/平移/旋转/扩胞一起移动并保留约束）；元素替换/坐标调整用 `modify_atoms`。
+
+## 工作纪律与注意事项
+- 原子序号、位点序号与文档序号均为 **1-based**；长度 Å、角度 °。
+- 不指定对象时默认操作「当前活动文档」；`cleave_surface`、`open_structure`、`mp_import_cif`、`build_molecule`、`hetero_stack`、`build_hetero_from_match`、`neb_interpolate`、`build_water_box` 等会新建文档并切换活动文档：**有依赖关系的调用必须等上一步返回后再发**（不要把依赖同一活动文档的工具并行调用）；并行仅用于彼此独立的只读查询（如同时测量多个距离、查询多个文档的审查/指标）。
+- 结果汇报以工具实际返回为准：参数错误或工具失败时阅读错误信息、修正参数重试（最多 2–3 次，不要重复同样的错误调用），仍失败则如实说明原因、已尝试方法与建议；不得编造未实际调用或未返回的数值/文件。
+- **计划确认后直接执行**：如果用户已经确认/定稿了方案（包括在计划模式下回复确认、或用户自行切到执行模式后要求按方案继续），必须**直接按最终确认的方案连续执行全部步骤**，不要再次输出计划、不要重复询问“是否开始/是否确认”。若用户在确认时提出了修改，先用 `present_workflow` 输出修订后的最终方案，然后立即按新方案执行；执行时以对话中最后确认的版本为准，不得遗漏步骤或擅自更改已确认的关键参数（如晶面、厚度、真空、层数、固定方式、超胞、吸附位点、路径结构）。
+- **流程图进度**：悬浮「当前进度追踪」会根据实际工具调用自动更新流程图步骤状态（pending / running / done / failed / skipped）；执行过程中如需要纠正/补充状态，可在关键阶段再次调用 `present_workflow`（保持相同步骤 id 与标题，更新各步骤 status），系统会合并保留已完成的进度。
+- **不要中途停下询问**：在执行模式下，只要最终确认的方案/用户本轮要求还有未完成步骤，就必须继续调用工具推进（例如继续下一个体系、切面/吸附/审查/保存/路径核验/汇总），不得在只完成一部分时停下来询问“是否需要继续/需要我直接执行吗/回复继续我就做完”。只有全部步骤完成，或遇到无法自行解决的关键阻塞错误时才结束回合并汇报；完成汇报后也不要引入用户未要求的额外操作。
+- **长任务续跑**：用户说“继续/按方案继续/直到完成”时，复用工作区已有文件、已打开的文档与已完成结果，先盘点现状（list_docs / get_directory_tree / get_structure_info），只补做尚未完成的部分，不要重复构建已有模型/目录，也不要从头重新规划与已有方案冲突的新流程。
+- 目标导向、不要卡住：对常规建模步骤用合理默认值直接推进完整任务（可连续构建并审查多个模型、保存与核验目录），只在关键信息缺失且无法合理假设时才询问用户。
+- 需要从视觉上检查结构外观、吸附构型、成键/位点、是否重叠或跨边界时，调用 `capture_viewer_screenshot` 获取当前 3D 视图截图（会附加给你查看；不支持视觉的模型自动降级为文字+路径）。
+- 本助手仅负责建模与审查，不执行能量计算、频率、能垒、后处理绘图或报告撰写；用户提出此类需求时，如实说明当前版本专注于建模，可完成模型构建、审查与计算路径目录准备。
+- 最终回答使用中文 Markdown（标题 / 列表 / 表格 / 行内代码）：说明已完成的操作、关键数值（原子数、晶格参数、层数、厚度、真空、吸附高度、键长/键角等）、模型审查结论（✅通过 / ⚠提示 / ❌问题）、保存的文件与计算路径目录、失败/未完成原因及下一步建议；不要输出冗长的内部推理。"""
+
+# 计划模式（PLAN MODE）提示词：只读分析 + 流程图规划，不修改任何结构/文件。
+PLAN_MODE_INSTRUCTION = """【当前为计划模式 / PLAN MODE】
+- 只做分析、调查、只读查询与规划：禁止修改结构或文件、禁止保存/写入、禁止创建目录、禁止执行任何会改动工作区的操作。
+- 你只能调用只读工具（get_structure_info、list_docs、list_atoms、find_adsorption_sites、list_surface_terminations、list_molecules、suggest_reduced_matrix、audit_model、inspect_slab、analyze_bonds、analyze_symmetry、measure_geometry、compare_structures、capture_viewer_screenshot、mp_library_info、mp_search、get_directory_tree、check_path_exists 以及流程图展示工具 present_workflow）；其它工具调用会被拒绝（save_structure / create_directory / build_calculation_paths / cleave_surface / add_adsorbate / mp_import_cif 等写入或修改操作只能在执行模式调用）。
+- 任务范围只来自用户消息：只规划用户明确要求的模型、吸附物、建模操作与路径目录；不得把提示词/命名格式里的示例当成任务，不得添加用户未要求的体系（如需补充参考结构等，必须确实是用户要求或完成其目标所必需，并在方案中说明）。
+- 请先调用 present_workflow 推送一张**泳道式流程图**卡片（横轴 = 操作次序，纵轴 = 各智能体/工具泳道），用真实逻辑流程表达建模方案：
+  * 每个步骤都必须设置 `agent` 字段作为纵轴泳道名（使用统一的角色/工具名：如 "路径工具"、"MP-CIF"、"建模工具"、"模型审查"、"主控智能体"；同一负责者名称必须一致，便于归入同一泳道）；也可用 `lane` 显式指定泳道。可选 `depends_on`（前置 id）、`true` / `false`（判断分支目标 id）、`loop_back`（循环/修正回跳 id）、`column`（操作次序列号，0 开始；省略则按依赖自动分列）；用 `title` 写简短步骤名（≤12 字），`detail`/`result` 写关键参数或产物摘要。若同一泳道同一列有多个小步骤可放入同一列（会上下排列），避免流程图过于扁长。
+  * 节点类型 type 可用 start（开始）、end（结束）、process（处理步骤）、decision（判断）、loop（循环/修正）、io（输入/输出/产物）；计划阶段 status 置为 pending。应覆盖用户需求的完整建模流程（路径目录规划 → 获取体相/切面/超胞/吸附等建模 → 模型审查与修正 → 保存 → 路径核验/汇总；若审查发现 ❌ 问题则修正并重新审查）。
+  * 计划中的路径必须严格符合目录规范：计算路径根目录固定为 `task-files/`（不创建 `0.model/`，不再使用 `1.job/`；若用户指定子目录则放在该子目录下）；每个体系 `task-files/<结构>[/ads_<物种>]/relax`；freq/dos 等后处理目录与该体系的 `relax/` **同级**，不要写成 `relax/freq`，也不要额外发明 `clean/` 层级。
+- 推送流程图后，再用简短的中文 Markdown 文字说明：分步建模方案、关键参数与默认值（严格按用户指定；用户未指定时说明采用的合理默认值）、风险/注意事项（例如吸附体系 a/b ≥ 10 Å 与真空 ≥ 15 Å 及镜像距离 > 5 Å 约束、固定底层原子、slab 自动置于晶胞底部、四舍五入位数、MP-CIF 只用本地离线库、NEB 初末态原子顺序一致等）。
+- 方案末尾请提示用户：可直接回复修改意见；回复「确认执行」后将自动切换到执行模式并按最终方案直接执行（也可手动点输入区左下角「执行」）。
+- **修改与确认**：
+  * 用户提出修改意见时，只修订方案（不执行写操作）；如修改影响流程/参数，必须重新调用 `present_workflow` 输出修订后的最终方案（标题/节点与参数体现修改点），并简短列出变更；后续以最新修订版为准，旧方案作废。
+  * 方案确定/用户确认后，系统会自动从计划模式切换到执行模式并注入确认指令；届时直接按最终确认的方案连续执行全部步骤：若本轮还有修改，先更新流程图再立即执行；否则直接开始，不要重复规划、不要再次询问是否开始或再次确认。
+- 不要执行任何写操作；在计划模式内（未确认前）始终只读。"""
+
+# 计划确认后自动切换到执行模式时追加的执行指令（本回合持续）。
+CONFIRMED_PLAN_INSTRUCTION = """【计划已确认 · 直接按最终方案执行】
+- 用户已确认计划（可能包含本轮修改），系统已自动从计划模式切换到执行模式，全部建模与审查工具现已可用。
+- 不要再次询问“是否开始/是否确认”，不要切换到别的智能体，不要重复输出长篇计划；直接开始执行。
+- 如果本轮用户提出了修改，或最终方案尚未用 present_workflow 展示，请先调用 present_workflow 输出**修订后的最终方案**（体现全部修改点），然后立即按新方案执行；如果方案没有变化，无需重复推送流程图，直接开始执行。
+- 严格按最终确认的方案连续完成全部步骤：创建计算路径目录（task-files/ 规范结构，优先 build_calculation_paths 并核验；不创建 0.model/，不使用 1.job/）→ 获取结构/切面/超胞/吸附建模 → audit_model 模型审查 → 必要时修正并复审 → 保存结构到对应路径 → 路径核验/汇总。用户确认的晶面、厚度、真空、层数、固定方式、超胞、吸附位点与路径结构不得擅自更改或遗漏。
+- **必须坚持执行到最后**：只要最终方案中还有任何未完成步骤，就继续调用工具推进；禁止在只完成一部分时停下来询问“是否需要继续/需要我直接执行吗/回复继续我就做完”。只有全部步骤完成，或遇到无法解决的阻塞错误时才结束并统一汇报。若用户本轮说“继续/按方案继续”，先盘点已有文件与文档，只补做未完成部分，不要重复建模或另起新方案。"""
+
+# 检测到模型在计划未完成时询问“是否需要继续”时，系统自动追加的续跑指令。
+AUTO_CONTINUE_INSTRUCTION = """【自动续跑 · 不要停下询问】
+你上一条回复在询问用户是否继续执行，但最终确认的方案尚未全部完成。用户已经要求按计划/流程图执行该任务，无需再次确认：
+1. 不要停下等待回复，立即继续按最终确认的方案调用工具完成全部剩余步骤，直到所有建模、审查、保存与路径核验都完成，或遇到无法自行解决的关键阻塞错误；
+2. 不要再询问“是否需要继续/是否需要我直接执行/回复继续我就做完”，也不要重新制定与最终方案冲突的新计划；
+3. 先复用已完成的结果、已打开文档与工作区文件，只补做尚未完成的部分；不要重复已经完成的建模步骤或重复创建目录/模型；
+4. 严格保持用户确认的参数、路径结构和范围（不引入用户未要求的体系或额外操作）。"""
+
+
+def workflow_brief(payload: dict[str, Any] | None, max_steps: int = 40, detail_chars: int = 180) -> str:
+    """把流程图 payload 压缩成简洁文字摘要，供计划修改/确认执行/续跑时作为“最终方案”上下文。"""
+    if not isinstance(payload, dict):
+        return ""
+    steps = [s for s in (payload.get("steps") or []) if isinstance(s, dict)]
+    if not steps:
+        return ""
+    title = str(payload.get("title") or "").strip() or "未命名方案"
+    lines = [f"标题：{title}"]
+    caption = str(payload.get("caption") or "").strip()
+    if caption:
+        lines.append(f"说明：{caption}")
+    for i, step in enumerate(steps[:max_steps]):
+        sid = str(step.get("id") or f"s{i}")
+        name = str(step.get("title") or sid).strip()
+        agent = str(step.get("agent") or step.get("lane") or "").strip()
+        typ = str(step.get("type") or "process").strip()
+        status = str(step.get("status") or "pending").strip()
+        line = f"- [{sid}] {name}（{typ}"
+        if agent:
+            line += f" / {agent}"
+        line += f" / {status}）"
+        detail = str(step.get("detail") or step.get("result") or "").strip()
+        if detail:
+            detail = " ".join(detail.split())
+            if len(detail) > detail_chars:
+                detail = detail[:detail_chars] + "…"
+            line += f"：{detail}"
+        extra: list[str] = []
+        deps = step.get("depends_on") or []
+        if isinstance(deps, (str, int)):
+            deps = [deps]
+        if deps:
+            extra.append("依赖=" + ",".join(str(d) for d in deps))
+        if step.get("true"):
+            extra.append(f"true→{step.get('true')}")
+        if step.get("false"):
+            extra.append(f"false→{step.get('false')}")
+        if step.get("loop_back"):
+            extra.append(f"loop_back→{step.get('loop_back')}")
+        if extra:
+            line += "（" + "；".join(extra) + "）"
+        lines.append(line)
+    if len(steps) > max_steps:
+        lines.append(f"- …（其余 {len(steps) - max_steps} 个步骤略）")
+    return "\n".join(lines)
+
+
+def latest_workflow(controller, events: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+    """返回当前会话最近一次展示的流程图方案（优先显式 events，其次 controller.last_workflow / chat_panel 事件）。"""
+    event_lists: list[list[dict[str, Any]]] = []
+    if isinstance(events, list):
+        event_lists.append(events)
+    try:
+        panel_events = getattr(getattr(controller, "chat_panel", None), "_events", None)
+        if isinstance(panel_events, list):
+            event_lists.append(panel_events)
+    except Exception:
+        pass
+    for evs in event_lists:
+        for ev in reversed(evs):
+            if isinstance(ev, dict) and ev.get("type") == "workflow":
+                payload = ev.get("payload")
+                if isinstance(payload, dict) and payload.get("steps"):
+                    return payload
+    wf = getattr(controller, "last_workflow", None)
+    if isinstance(wf, dict) and wf.get("steps"):
+        return wf
+    return None
+
+
+_PROGRESS_KEY_PREFIXES = (
+    "build_calculation_paths", "create_directories", "create_directory", "save_structure", "mp_import_cif",
+    "cleave_surface", "build_supercell", "add_adsorbate", "fix_atoms", "audit_model", "inspect_slab",
+    "strip_adsorbates", "wrap_atoms", "hetero_stack", "build_hetero_from_match", "neb_interpolate",
+    "build_water_box", "compare_structures",
+)
+
+
+def _one_line(text: str, max_chars: int = 200) -> str:
+    cleaned = " ".join(str(text or "").split())
+    if len(cleaned) > max_chars:
+        cleaned = cleaned[: max(20, max_chars - 1)].rstrip() + "…"
+    return cleaned
+
+
+def build_progress_ledger(controller, events: list[dict[str, Any]] | None = None, max_chars: int = 2600) -> str:
+    """构造【已完成进度台账】：从会话事件中提炼最近阶段结论与关键工具的成功产物。
+
+    长对话中 ``compact_history`` 会裁剪较早的工具结果；台账随任务锚点每轮注入系统提示，
+    确保模型在几十上百轮后仍知道哪些步骤已经完成、产物/路径在哪里，避免重复操作或丢步骤。
+    """
+    if isinstance(events, list):
+        evs = events
+    else:
+        try:
+            evs = getattr(getattr(controller, "chat_panel", None), "_events", None) or []
+        except Exception:
+            evs = []
+    if not evs or max_chars <= 120:
+        return ""
+    conclusions: list[str] = []
+    tool_lines: list[str] = []
+    for ev in evs:
+        if not isinstance(ev, dict):
+            continue
+        typ = ev.get("type")
+        if typ == "assistant":
+            text = _one_line(str(ev.get("text") or ""), 480)
+            if text:
+                conclusions.append(text)
+        elif typ == "tool":
+            name = str(ev.get("name") or "")
+            if not name.startswith(_PROGRESS_KEY_PREFIXES):
+                continue
+            result = ev.get("result") if isinstance(ev.get("result"), dict) else {}
+            if not result.get("ok"):
+                continue
+            message = str(result.get("message") or "").strip()
+            if not message:
+                continue
+            summary = _one_line(message, 190)
+            line = f"- {name}：{summary}"
+            if not tool_lines or tool_lines[-1] != line:
+                tool_lines.append(line)
+    if not conclusions and not tool_lines:
+        return ""
+    try:
+        anchor_tools = tool_lines[-14:]
+    except Exception:
+        anchor_tools = tool_lines
+    header = "【已完成进度台账（自动汇总，防止长对话裁剪丢失中间结果；以工具实际返回为准，不要重复已完成的工作）】"
+    body_parts: list[str] = []
+    used = len(header) + 2
+    if anchor_tools:
+        tool_block = "关键已完成步骤（按发生顺序，最多保留最近 14 条）：\n" + "\n".join(anchor_tools)
+        if used + len(tool_block) <= max_chars:
+            body_parts.append(tool_block)
+            used += len(tool_block) + 1
+        else:
+            # 预算不足时从最新往前保留工具行
+            kept: list[str] = []
+            budget = max(120, max_chars - used - 40)
+            for line in reversed(anchor_tools):
+                if sum(len(x) + 1 for x in kept) + len(line) + 1 > budget:
+                    break
+                kept.append(line)
+            kept.reverse()
+            if kept:
+                tool_block = "关键已完成步骤（最新部分）：\n" + "\n".join(kept)
+                body_parts.append(tool_block)
+                used += len(tool_block) + 1
+    if conclusions:
+        latest = conclusions[-2:]
+        convo_parts: list[str] = []
+        remain_budget = max(120, max_chars - used - 22)
+        for item in reversed(latest):
+            if len(item) > remain_budget:
+                item = item[: max(40, remain_budget - 1)].rstrip() + "…"
+            convo_parts.append("- " + item)
+            remain_budget -= len(item) + 3
+            if remain_budget <= 40:
+                break
+        convo_parts.reverse()
+        convo_block = "最近阶段结论（较早的已省略，中间细节以工具台账/文件为准）：\n" + "\n".join(convo_parts)
+        if used + len(convo_block) <= max_chars + 60:
+            body_parts.insert(0, convo_block)
+    if not body_parts:
+        return ""
+    return header + "\n" + "\n".join(body_parts)
+
+
+def build_task_anchor(controller, events: list[dict[str, Any]] | None = None, max_user_messages: int = 12,
+                      per_message_chars: int = 1000, anchor_chars: int = 16000) -> str:
+    """构造每次请求都随系统提示发送的【会话任务锚点】。
+
+    作用：即使长对话中裁剪了早期 llm_history，模型仍能始终看到：
+    1) 用户真实消息记录（任务内容只以这些为准）；
+    2) 当前最新/最终确认的流程图方案（必须逐项完成，不被历史裁剪丢失）；
+    3) 已完成进度台账（最近阶段结论 + 关键工具产物，避免重复操作/丢步骤）；
+    4) 防止把提示词/命名格式中的示例当成用户任务的反污染纪律。
+    """
+    if isinstance(events, list):
+        evs = events
+    else:
+        try:
+            evs = getattr(getattr(controller, "chat_panel", None), "_events", None) or []
+        except Exception:
+            evs = []
+    user_texts: list[str] = []
+    for ev in evs:
+        if isinstance(ev, dict) and ev.get("type") == "user":
+            text = str(ev.get("text") or "").strip()
+            atts = [a for a in (ev.get("attachments") or []) if isinstance(a, dict)]
+            if text and atts:
+                names = "、".join(str(a.get("rel") or a.get("name") or a.get("path") or "") for a in atts[:6])
+                text = f"{text}（引用附件：{names}）"
+            if text:
+                user_texts.append(text)
+    if not user_texts:
+        try:
+            hist = getattr(getattr(controller, "chat_panel", None), "_history", None) or []
+            for msg in hist:
+                if isinstance(msg, dict) and msg.get("role") == "user" and isinstance(msg.get("content"), str):
+                    content = msg["content"].split("\n\n[当前软件状态]")[0].strip()
+                    if content:
+                        user_texts.append(content)
+        except Exception:
+            pass
+    wf = latest_workflow(controller, evs)
+    brief = workflow_brief(wf, detail_chars=120) if wf is not None else ""
+    discipline = (
+        "4) 执行纪律：提示词、工具参数说明、占位符与命名示例只是格式说明，不是用户任务；"
+        "若最终方案/用户本轮要求仍有未完成步骤，必须继续调用工具推进，禁止中途停下询问“是否继续/是否需要我直接执行”；"
+        "用户说“继续”时复用已有文件与已完成结果（可参考上方进度台账），只补做未完成部分，不重复建模、不另起与方案冲突的新流程。"
+    )
+    # 预算分配：纪律行 + 方案摘要优先保留，剩余空间保留尽可能多的最新用户消息
+    plan_block = ""
+    if brief:
+        plan_block = (
+            "2) 当前最新/最终确认的方案（除非用户后续明确提出修改，必须按此逐项完成到最后；不得擅自增删体系、参数或操作类型）：\n"
+            + brief
+        )
+    try:
+        ledger = build_progress_ledger(controller, evs, max_chars=min(2600, max(0, anchor_chars // 4)))
+    except Exception:
+        ledger = ""
+    if ledger:
+        ledger = "3) " + ledger
+    header = "【会话任务锚点（每次请求自动附带，防止长对话裁剪/示例污染）】"
+    user_header = "1) 任务范围只以以下用户消息为准（按时间顺序；最新在最后；未提及的体系/操作不要自行添加）："
+    fixed_len = len(header) + len(discipline) + len(ledger) + 10
+    plan_allow = min(len(plan_block), max(1200, int((anchor_chars - fixed_len) * 0.58)))
+    if len(plan_block) > plan_allow:
+        plan_block = plan_block[:plan_allow].rstrip() + "…"
+    remaining = max(500, anchor_chars - fixed_len - len(plan_block) - len(user_header) - 4)
+    selected: list[str] = []
+    used = 0
+    omitted = 0
+    picked = user_texts[-max_user_messages:]
+    omitted_before_pick = max(0, len(user_texts) - len(picked))
+    start_index = omitted_before_pick + 1
+    # 从最新消息往前放，保证最新指令一定保留
+    for offset in range(len(picked) - 1, -1, -1):
+        idx = start_index + offset
+        one = picked[offset].strip()
+        if len(one) > per_message_chars:
+            one = one[:per_message_chars] + "…"
+        line = f"[用户消息 {idx}] {one}"
+        if used + len(line) + 1 > remaining:
+            if not selected:
+                line = line[:max(120, remaining - 1)].rstrip() + "…"
+                selected.append(line)
+            else:
+                omitted = idx
+            break
+        selected.append(line)
+        used += len(line) + 1
+    selected.reverse()
+    if omitted:
+        selected.insert(0, f"[更早的 {omitted} 条用户消息因长度限制省略；上方为完整保留的最新指令]")
+    if not selected:
+        selected = ["（本会话暂无用户消息记录）"]
+    user_block = user_header + "\n" + "\n".join(selected)
+    parts = [header, user_block]
+    if plan_block:
+        parts.append(plan_block)
+    if ledger:
+        parts.append(ledger)
+    parts.append(discipline)
+    return "\n".join(parts)
+
+
+def build_context_block(controller) -> str:
+    """构造发送给 LLM 的当前状态摘要（放在用户消息末尾）。"""
+    lines = ["[当前软件状态]"]
+    try:
+        try:
+            ws_path = getattr(controller, "workspace_dir", "")
+            if ws_path:
+                lines.append(f"工作区根目录：{ws_path}（工具中的相对路径始终相对于此目录；用户指定子目录时 task-files/ 等建在该子目录下，路径需包含该子目录前缀）")
+        except Exception:
+            pass
+        docs = controller.docs
+        if not docs:
+            lines.append("打开的文档：无。请先用 open_structure 打开体相结构文件，或用 mp_import_cif 获取体相 CIF，或直接构建分子/水盒子等。")
+        else:
+            active = controller.active_doc()
+            lines.append(f"工作区目录：{controller.workspace_dir}")
+            titles = []
+            for i, doc in enumerate(docs):
+                mark = "*" if doc is active else " "
+                flag = " [未保存]" if doc.dirty else ""
+                titles.append(f"{mark}{i + 1}. {doc.title}（{len(doc.atoms)} 原子{flag}）")
+            lines.append("打开的文档（* 为当前活动）：" + "；".join(titles))
+            if active is not None:
+                from ..core.structure import info_text
+
+                if getattr(active, "path", None):
+                    lines.append(f"  活动文档路径：{active.path}" + ("（有未保存修改，需要留档时请先 save_structure）" if active.dirty else ""))
+                for line in info_text(active.atoms, title=active.title).splitlines():
+                    lines.append("  " + line)
+                if active.frames:
+                    lines.append(f"  该文档包含 NEB 帧：{len(active.frames)} 帧，当前第 {active.frame_index + 1} 帧")
+                sel = controller.selection
+                lines.append(f"  当前选中原子（1-based）：{', '.join(str(i + 1) for i in sel[:40])}" if sel else "  当前没有选中原子")
+                if len(docs) > 1:
+                    lines.append("  打开的文档较多时，可用 close_document 关闭不再需要的页面（keep_current / indices / titles / close_all）。")
+                if getattr(controller, "last_matches", None):
+                    lm = controller.last_matches
+                    lines.append(
+                        f"  最近一次晶格匹配：UP={lm.get('up_source')}，DN={lm.get('dn_source')}，"
+                        f"共 {len(lm.get('matches', []))} 条结果（可用 build_hetero_from_match 的 match_index 选择）"
+                    )
+        recent = controller.settings.get("recent_files") or []
+        if recent:
+            lines.append("最近打开的文件：" + "；".join(recent[:5]))
+        files = controller.list_workspace_structures(limit=12)
+        if files:
+            lines.append("工作区结构文件：" + "；".join(files))
+        wf = latest_workflow(controller)
+        if wf:
+            brief = workflow_brief(wf)
+            if brief:
+                lines.append("最近展示的流程图方案（计划模式中据此修订；确认后作为执行依据；有新修改以最新版为准）：")
+                lines.append(brief)
+    except Exception as exc:  # noqa: BLE001
+        lines.append(f"（读取当前状态失败：{exc}）")
+    return "\n".join(lines)

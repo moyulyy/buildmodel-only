@@ -1,0 +1,17 @@
+# 本地运行数据 / 密钥（不要提交）
+config.ini
+config.ini.tmp
+data/
+workspace/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+*.egg-info/
+
+# 构建 / 临时产物
+build/
+dist/
+*.log

@@ -1,0 +1,8 @@
+# 建模助手（Catalyst Builder Agent）运行依赖 —— 专注结构建模与模型审查
+PySide6>=6.5          # 本地桌面 GUI（含 QtWebEngine 用于内嵌 3Dmol）
+numpy>=1.24
+scipy>=1.10
+ase>=3.22
+pymatgen>=2023.8
+spglib>=2.0
+httpx>=0.24           # OpenAI 兼容 LLM 接口（function calling 流式输出）
