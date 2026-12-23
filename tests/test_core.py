@@ -1169,7 +1169,7 @@ class TestSpecialistAgents(unittest.TestCase):
     def test_plan_mode_guard_and_workflow(self):
         from app.agent import prompts, specialist_tools, tools
 
-        self.assertEqual(len(tools.TOOLS), 67)
+        self.assertEqual(len(tools.TOOLS), 71)
         # 计算 / 后处理 / 报告 / 知识库 / 语音相关工具已移除，仅保留建模与审查工具
         for removed in ("chgnet_check", "chgnet_freq", "chgnet_neb", "chgnet_wait_job",
                         "plot_energy_profile", "export_structure_image", "generate_research_report",
@@ -1180,7 +1180,9 @@ class TestSpecialistAgents(unittest.TestCase):
                      "build_calculation_paths", "create_directories", "mp_search", "mp_import_cif", "present_workflow",
                      "cod_search", "cod_import_cif", "local_structure_library_info", "local_structure_search",
                      "local_structure_import", "convert_structure", "chgnet_relax", "chgnet_bulk",
-                     "chgnet_single_point", "plan_amorphous_protocol", "build_amorphous_structure", "calculate_rdf"):
+                     "chgnet_single_point", "plan_amorphous_protocol", "build_amorphous_structure", "calculate_rdf",
+                     "find_inequivalent_adsorption_sites", "analyze_structure_topology",
+                     "enumerate_adsorption_configurations", "deduplicate_adsorption_configurations"):
             self.assertIn(name, tools.TOOLS, name)
         # 统一主控智能体：执行模式可用全部工具；计划模式仅只读 + 流程图
         self.assertIsNone(specialist_tools.allowed_tools_for("orchestrator", "execute"))
@@ -1192,12 +1194,14 @@ class TestSpecialistAgents(unittest.TestCase):
         self.assertIn("mp_search", plan_allowed)
         for ro in ("audit_model", "inspect_slab", "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures",
                    "cod_search", "local_structure_library_info", "local_structure_search", "plan_amorphous_protocol",
-                   "calculate_rdf"):
+                   "calculate_rdf", "find_inequivalent_adsorption_sites", "analyze_structure_topology",
+                   "deduplicate_adsorption_configurations"):
             self.assertIn(ro, plan_allowed, ro)
         for rw in ("cleave_surface", "add_adsorbate", "save_structure", "wrap_atoms", "strip_adsorbates",
                    "create_directory", "create_directories", "build_calculation_paths", "mp_import_cif",
                    "cod_import_cif", "local_structure_import", "convert_structure",
-                   "chgnet_relax", "chgnet_bulk", "chgnet_single_point", "build_amorphous_structure"):
+                   "chgnet_relax", "chgnet_bulk", "chgnet_single_point", "build_amorphous_structure",
+                   "enumerate_adsorption_configurations"):
             self.assertNotIn(rw, plan_allowed, rw)
         self.assertIn("get_directory_tree", plan_allowed)
         self.assertIn("check_path_exists", plan_allowed)
@@ -1213,7 +1217,10 @@ class TestSpecialistAgents(unittest.TestCase):
                       "build_calculation_paths", "present_workflow", "路径智能体", "吸附体系硬性约束",
                       "cod_search", "cod_import_cif", "local_structure_search", "convert_structure",
                       "chgnet_relax", "chgnet_bulk", "chgnet_single_point", "plan_amorphous_protocol",
-                      "build_amorphous_structure", "calculate_rdf", "五段首尾连接", "Preparation", "Melting", "Quenching", "Equilibration"):
+                      "build_amorphous_structure", "calculate_rdf", "五段首尾连接", "Preparation", "Melting", "Quenching", "Equilibration",
+                      "find_inequivalent_adsorption_sites", "enumerate_adsorption_configurations",
+                      "analyze_structure_topology", "deduplicate_adsorption_configurations",
+                      "吸附构型构建", "不等效", "空间拓扑", "WL 拓扑哈希"):
             self.assertIn(token, sys_prompt, token)
         for removed in ("plot_energy_profile", "generate_research_report", "export_structure_image",
                         "kb_search", "能量台阶图", "写报告子智能体"):
@@ -1225,6 +1232,10 @@ class TestSpecialistAgents(unittest.TestCase):
         self.assertIn("cod_search", prompts.PLAN_MODE_INSTRUCTION)
         self.assertIn("plan_amorphous_protocol", prompts.PLAN_MODE_INSTRUCTION)
         self.assertIn("calculate_rdf", prompts.PLAN_MODE_INSTRUCTION)
+        self.assertIn("find_inequivalent_adsorption_sites", prompts.PLAN_MODE_INSTRUCTION)
+        self.assertIn("analyze_structure_topology", prompts.PLAN_MODE_INSTRUCTION)
+        self.assertIn("deduplicate_adsorption_configurations", prompts.PLAN_MODE_INSTRUCTION)
+        self.assertIn("enumerate_adsorption_configurations", prompts.PLAN_MODE_INSTRUCTION)  # 在写入工具拒绝列表说明中
         self.assertIn("PLAN MODE", prompts.PLAN_MODE_INSTRUCTION)
         self.assertIn("present_workflow", prompts.PLAN_MODE_INSTRUCTION)
         # 设置中的智能体列表：仅保留建模相关的 5 个
@@ -1232,7 +1243,7 @@ class TestSpecialistAgents(unittest.TestCase):
 
         self.assertEqual(
             list(settings_mod.AGENT_SPECS),
-            ["orchestrator", "molecule", "surface", "hetero", "path", "cod", "amorphous"],
+            ["orchestrator", "molecule", "surface", "adsorbate", "hetero", "path", "cod", "amorphous"],
         )
         with tempfile.TemporaryDirectory(prefix="cb_wf_") as td:
             ctrl = self._DummyController(td)
@@ -2287,6 +2298,278 @@ class TestV21Features(unittest.TestCase):
         self.assertIn("main.py", bat)
         self.assertIn("start", bat)
         self.assertNotIn("/D \"%ROOT%\"", bat)
+
+
+class TestV23AdsorbateTopology(unittest.TestCase):
+    """v2.3 新功能：不等效吸附位点识别、单/多位点构型遍历构建、空间拓扑计算校验与近似重复归并。"""
+
+    @staticmethod
+    def _slab(hkl=(1, 1, 1), size=4):
+        res = surface.cleave(cu_bulk(), hkl, thickness=8.0, vacuum=18.0, supercell=(size, size))
+        return ops.center_slab(ops.align_normal_to_z(res["slabs"][0]["atoms"]))
+
+    def test_inequivalent_sites_spglib_and_environment(self):
+        from app.core import adsorption_builder
+
+        slab111 = self._slab((1, 1, 1))
+        info = adsorption_builder.find_inequivalent_sites(slab111)
+        self.assertEqual(info["total_sites"], 96)
+        self.assertEqual(info["counts_by_type"]["ontop"], 16)
+        self.assertEqual(info["counts_by_type"]["bridge"], 48)
+        self.assertEqual(info["counts_by_type"]["hollow"], 32)
+        self.assertEqual(info["method"], "spglib")
+        self.assertGreaterEqual(info["symmetry_operations"], 1)
+        classes = {(c["type"], c["label"]): c for c in info["inequivalent"]}
+        self.assertEqual(set(classes), {("ontop", "ontop"), ("bridge", "bridge"), ("hollow", "fcc"), ("hollow", "hcp")})
+        expected_mult = {("ontop", "ontop"): 16, ("bridge", "bridge"): 48, ("hollow", "fcc"): 16, ("hollow", "hcp"): 16}
+        for key, rep in classes.items():
+            self.assertEqual(rep["multiplicity"], expected_mult[key], key)
+            self.assertEqual(len(rep["equivalent_site_indices"]), expected_mult[key], key)
+            self.assertTrue(rep["top_atoms_1based"], key)
+            self.assertEqual(rep["environment"]["coordinated_top_elements"], ["Cu"] * (1 if key[0] == "ontop" else (2 if key[0] == "bridge" else 3)), key)
+            self.assertIn("顶层配位", rep["environment"]["summary"])
+            self.assertTrue(rep["environment"]["top_nearest_distances"])
+            self.assertIsNotNone(rep["environment"]["second_layer_nearest"] or None)
+        # 对称性等价位点全部覆盖
+        covered = [i for rep in info["inequivalent"] for i in rep["equivalent_site_indices"]]
+        self.assertEqual(sorted(covered), list(range(1, 97)))
+        # Cu(100)：四重空位 hollow4（4 配位）应被识别并归类
+        slab100 = self._slab((1, 0, 0))
+        info100 = adsorption_builder.find_inequivalent_sites(slab100)
+        self.assertEqual(info100["counts_by_type"].get("ontop"), 16)
+        self.assertEqual(info100["counts_by_type"].get("bridge"), 32)
+        self.assertEqual(info100["counts_by_type"].get("hollow"), 16)
+        classes100 = {(c["type"], c["label"]): c for c in info100["inequivalent"]}
+        self.assertIn(("hollow", "hollow4"), classes100)
+        self.assertEqual(classes100[("hollow", "hollow4")]["coordination"], 4)
+        self.assertEqual(classes100[("hollow", "hollow4")]["multiplicity"], 16)
+
+    def test_single_multi_site_enumeration_and_height_adaptation(self):
+        from app.core import adsorption_builder, molecules, topology
+
+        slab = self._slab((1, 1, 1))
+        # COOH：3 个非等价重原子锚定环境（C、羰基 O、羟基 O），3 个锚定原子对（C-O ×2、O-O）
+        mol, mol_name = molecules.raw_molecule("COOH")
+        canonical = molecules.anchor_index(mol, mol_name, None)
+        single_anchors = adsorption_builder._select_single_anchors(mol, None, canonical)
+        self.assertEqual(single_anchors[0], canonical)
+        self.assertEqual(len(single_anchors), 3)
+        self.assertEqual([mol.get_chemical_symbols()[i] for i in single_anchors].count("O"), 2)
+        pairs = adsorption_builder._select_multi_anchor_pairs(mol, None)
+        self.assertEqual(len(pairs), 3)
+        self.assertTrue(any(sorted(p["elements"]) == ["O", "O"] for p in pairs))
+        self.assertAlmostEqual(pairs[0]["distance"], 1.2, delta=0.05)
+        # CO：单位点覆盖 C/O 两种锚定 × ontop/bridge/fcc/hcp 4 类不等效位点；多位点要求两锚定原子都与表面成键
+        res = adsorption_builder.enumerate_adsorption_configurations(slab, "CO", max_models=24)
+        cands = res["candidates"]
+        self.assertGreaterEqual(len(cands), 8)
+        self.assertLessEqual(len(cands), 24)
+        self.assertGreaterEqual(res["total_generated"], res["total_valid_before_dedupe"])
+        self.assertGreaterEqual(res["total_valid_before_dedupe"], res["total_deduped"])
+        self.assertEqual(res["total_deduped"] - len(cands), res["truncated_by_max_models"])
+        single = [c for c in cands if c["mode"] == "single"]
+        multi = [c for c in cands if c["mode"] == "multi"]
+        combos = {(c["anchor_elements"][0], c["site_labels"][0]) for c in single}
+        expected = {(el, label) for el in ("C", "O") for label in ("ontop", "bridge", "fcc", "hcp")}
+        self.assertTrue(expected.issubset(combos), combos)
+        self.assertGreaterEqual(len(multi), 1)
+        self.assertTrue(all(c["n_surface_bonds"] >= 2 and len(c.get("anchor_structure_indices") or []) == 2 for c in multi))
+        # 四重/空位配位较远时自动降低锚定高度以保证成键（O 在 fcc/hcp 上从 2.0 降到 1.75 Å）
+        o_hollow = [c for c in single if c["anchor_elements"] == ["O"] and c["site_labels"] in (["fcc"], ["hcp"])]
+        self.assertEqual(len(o_hollow), 2)
+        self.assertTrue(all(float(c["height"]) < 2.0 - 1e-6 for c in o_hollow))
+        self.assertTrue(all(float(c["height"]) >= 0.9 for c in cands))
+        for c, st in zip(cands, res["structures"]):
+            v = topology.validate_adsorbate_topology(st, c["adsorbate_indices"], species="CO")
+            self.assertTrue(v["ok"], (c["id"], v["errors"]))
+            contact_ads = {x["ads_index"] for x in (v["metrics"].get("surface_contacts") or [])}
+            for idx in c.get("anchor_structure_indices") or []:
+                self.assertIn(idx, contact_ads, c["id"])
+        # 去重后任意两个候选不构成近似重复
+        descs = [topology.adsorption_descriptor(st, c["adsorbate_indices"]) for c, st in zip(cands, res["structures"])]
+        for i in range(len(descs)):
+            for j in range(i + 1, len(descs)):
+                self.assertFalse(topology.configs_are_duplicates(descs[i], descs[j], tol=res["dedupe_tolerance"]))
+        # 多锚定环境吸附物 COOH 单位点模式：C + 两个非等价 O 环境 × 4 类不等效位点
+        res2 = adsorption_builder.enumerate_adsorption_configurations(slab, "COOH", modes="single", max_models=12)
+        self.assertTrue(res2["candidates"])
+        self.assertTrue(all(c["mode"] == "single" for c in res2["candidates"]))
+        envs = {(c["anchor_atoms"][0], c["site_labels"][0]) for c in res2["candidates"]}
+        self.assertEqual(len({a for a, _ in envs}), 3)
+        self.assertEqual({label for _, label in envs}, {"ontop", "bridge", "fcc", "hcp"})
+        for c, st in zip(res2["candidates"], res2["structures"]):
+            v = topology.validate_adsorbate_topology(st, c["adsorbate_indices"], species="COOH")
+            self.assertTrue(v["ok"], (c["id"], v["errors"]))
+
+    def test_topology_validation_catches_bad_geometry(self):
+        from app.core import topology
+
+        slab = self._slab((1, 1, 1))
+        good, info = adsorb.add_adsorbate(slab, "CO", site="ontop", site_index=0, height=2.0)
+        ads_idx = info["added_indices"]
+        res = topology.validate_adsorbate_topology(good, ads_idx, species="CO")
+        self.assertTrue(res["ok"], res["errors"])
+        self.assertEqual(res["metrics"]["surface_contact_count"], 1)
+        self.assertAlmostEqual(res["metrics"]["lowest_adsorbate_height_above_top"], 2.0, places=4)
+        self.assertAlmostEqual(res["metrics"]["min_adsorbate_surface_distance"], 2.0, places=4)
+        self.assertEqual(res["metrics"]["template"]["pair_counts"], {"C–O": 1})
+        # 通用空间拓扑：Cu slab 无重叠/过短接触；图哈希对原子编号置换不变
+        spatial = topology.validate_spatial_topology(slab)
+        self.assertTrue(spatial["ok"], spatial["errors"])
+        topo_a = topology.compute_topology(good)
+        perm = list(reversed(range(len(good))))
+        topo_b = topology.compute_topology(good[perm])
+        self.assertEqual(topo_a["graph_hash"], topo_b["graph_hash"])
+        self.assertGreater(topo_a["bond_count"], 40)
+        self.assertTrue(topo_a["bond_groups"])
+        # 1) 吸附物压入表面：捕获重叠/过短键接触/穿入
+        sub_idx = [i for i in range(len(good)) if i not in set(ads_idx)]
+        _a, _b, n_hat = adsorb._inplane_basis(good[sub_idx])
+        bad = good.copy()
+        bad.positions[ads_idx] -= 1.2 * n_hat[None, :]
+        res_bad = topology.validate_adsorbate_topology(bad, ads_idx, species="CO")
+        self.assertFalse(res_bad["ok"])
+        self.assertTrue(any(("重叠" in e or "偏短" in e or "穿入" in e) for e in res_bad["errors"]), res_bad["errors"])
+        # 2) 拉断吸附物内部 C-O 键：模板内部成键拓扑不一致
+        broken = good.copy()
+        bond = broken.positions[ads_idx[1]] - broken.positions[ads_idx[0]]
+        broken.positions[ads_idx[1]] += 3.0 * bond / max(float(np.linalg.norm(bond)), 1e-9)
+        res_broken = topology.validate_adsorbate_topology(broken, ads_idx, species="CO")
+        self.assertFalse(res_broken["ok"])
+        self.assertTrue(any(("不一致" in e or "断裂" in e or "成键拓扑" in e) for e in res_broken["errors"]), res_broken["errors"])
+        # 3) 内部键角异常（旧 CH3OH 错误模板 ∠O–C–H ≈ 70.5°）
+        bad_xyz = (
+            "O 0 0 0\nC 0.9192 0 1.0954\nH -0.8932 0 0.3518\n"
+            "H -0.1016 0 1.4777\nH 1.0793 -0.89 0.4868\nH 1.0793 0.89 0.4868"
+        )
+        out_bad, info_bad = adsorb.add_adsorbate(
+            slab, None, atoms_text=bad_xyz, anchor="O", site="ontop", site_index=0, height=2.0,
+        )
+        res_angle = topology.validate_adsorbate_topology(out_bad, info_bad["added_indices"], species="CH3OH")
+        self.assertFalse(res_angle["ok"])
+        self.assertTrue(any("键角异常" in e for e in res_angle["errors"]), res_angle["errors"])
+
+    def test_adsorbate_tools_files_dedup_and_workflow(self):
+        from app.agent import specialist_tools, tools
+        from app.agent.workflow_progress import WorkflowProgressTracker
+        from app.core import format_convert
+
+        slab = self._slab((1, 1, 1))
+        with tempfile.TemporaryDirectory(prefix="cb_ads_tools_") as td:
+            ws = Path(td)
+            ctrl = TestV21Features._Dummy(ws)
+            ctrl.new_document(slab, "Cu111", dirty=False, kind="slab", meta={"kind": "slab"})
+            # 计划模式放行只读工具，遍历构建（写文件）被拦截
+            plan_allowed = specialist_tools.allowed_tools_for("orchestrator", "plan")
+            for name in ("find_inequivalent_adsorption_sites", "analyze_structure_topology", "deduplicate_adsorption_configurations"):
+                self.assertIn(name, plan_allowed, name)
+                self.assertTrue(specialist_tools.tool_allowed(name, "orchestrator", "execute")[0], name)
+            self.assertNotIn("enumerate_adsorption_configurations", plan_allowed)
+            self.assertFalse(specialist_tools.tool_allowed("enumerate_adsorption_configurations", "orchestrator", "plan")[0])
+            # 不等效位点工具
+            r_sites = tools.execute_tool(ctrl, "find_inequivalent_adsorption_sites", {"site_type": "hollow"})
+            self.assertTrue(r_sites["ok"], r_sites)
+            self.assertEqual(r_sites["data"]["total_sites"], 96)
+            self.assertEqual(len(r_sites["data"]["classes"]), 2)
+            self.assertIn("fcc", r_sites["message"])
+            self.assertIn("hcp", r_sites["message"])
+            # 遍历构建工具：保存文件 + 侧车 + summary + 打开首个候选文档
+            r_enum = tools.execute_tool(ctrl, "enumerate_adsorption_configurations", {
+                "species": "CO", "max_models": 8, "output_dir": "ads_CO", "open_count": 1,
+            })
+            self.assertTrue(r_enum["ok"], r_enum)
+            data = r_enum["data"]
+            cands = data["candidates"]
+            self.assertGreaterEqual(len(cands), 8)
+            self.assertEqual(data["output_dir"], "ads_CO")
+            out_dir = ws / "ads_CO"
+            self.assertTrue((out_dir / "summary.json").is_file())
+            self.assertTrue((out_dir / "summary.md").is_file())
+            summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(summary["candidates"]), len(cands))
+            self.assertEqual(data["opened_docs"], [ctrl.active_doc().title])
+            self.assertEqual(len(ctrl.docs), 2)
+            self.assertIn("M001", ctrl.active_doc().title)
+            self.assertEqual(ctrl.active_doc().kind, "adsorption")
+            for c in cands:
+                self.assertTrue((ws / c["relative_file"]).is_file())
+                self.assertTrue((out_dir / (Path(c["relative_file"]).name + ".meta.json")).is_file())
+                self.assertTrue(all(int(i) >= 1 for i in c["adsorbate_indices"]))
+            c0 = cands[0]
+            side = json.loads((out_dir / (Path(c0["relative_file"]).name + ".meta.json")).read_text(encoding="utf-8"))
+            self.assertEqual(side["species_template"], "CO")
+            self.assertEqual(side["added_indices"], [i - 1 for i in c0["adsorbate_indices"]])
+            self.assertTrue(side.get("anchor_structure_indices"))
+            opened_entry = ctrl.active_doc().meta["adsorbates"][0]
+            self.assertEqual(opened_entry["added_indices"], side["added_indices"])
+            # 打开后的候选文档可被 audit_model / analyze_structure_topology 正常校验
+            aud = tools.execute_tool(ctrl, "audit_model", {})
+            self.assertTrue(aud["ok"], aud)
+            r_top_doc = tools.execute_tool(ctrl, "analyze_structure_topology", {})
+            self.assertTrue(r_top_doc["ok"], r_top_doc)
+            self.assertEqual(len(r_top_doc["data"]["adsorbate_indices"]), 2)
+            self.assertIn("WL 拓扑哈希", r_top_doc["message"])
+            self.assertIn("吸附物空间拓扑校验", r_top_doc["message"])
+            # 候选文件模式（读取侧车元数据与吸附物模板）
+            r_top_file = tools.execute_tool(ctrl, "analyze_structure_topology", {"input": c0["relative_file"]})
+            self.assertTrue(r_top_file["ok"], r_top_file)
+            self.assertGreaterEqual(r_top_file["data"]["adsorption"]["metrics"]["surface_contact_count"], 1)
+            self.assertIn("孤立分子模板", r_top_file["message"])
+            # 破坏构型：压入表面后拓扑工具必须判为未通过并报告错误
+            ads_idx0 = [i - 1 for i in c0["adsorbate_indices"]]
+            bad = ctrl.active_doc().atoms.copy()
+            sub_idx = [i for i in range(len(bad)) if i not in set(ads_idx0)]
+            _a, _b, n_hat = adsorb._inplane_basis(bad[sub_idx])
+            bad.positions[ads_idx0] -= 1.2 * n_hat[None, :]
+            ctrl.new_document(
+                bad, "bad_ads", dirty=False, kind="adsorption",
+                meta={"kind": "adsorption", "adsorbates": [{
+                    "name": "CO", "formula": "CO", "added_indices": ads_idx0, "site_label": "ontop",
+                    "anchor_element": "C", "height": 2.0,
+                }]},
+            )
+            r_bad = tools.execute_tool(ctrl, "analyze_structure_topology", {"species": "CO"})
+            self.assertFalse(r_bad["ok"])
+            self.assertTrue(r_bad["data"]["errors"])
+            self.assertIn("❌", r_bad["message"])
+            # 近似重复归并：复制首个候选并沿表面法向微扰 0.02 Å，仍应归并到同一唯一构型
+            src = ws / c0["relative_file"]
+            dup_path = out_dir / "COPY_of_M001.vasp"
+            copied = src.read_bytes()
+            dup_path.write_bytes(copied)
+            at_copy, _meta = format_convert.read_structure_any(dup_path)
+            at_copy.positions[ads_idx0] += 0.02 * n_hat[None, :]
+            format_convert.write_structure_any(at_copy, dup_path, "poscar")
+            side_copy = dict(side)
+            side_copy["candidate_id"] = "COPY"
+            side_copy["file"] = dup_path.name
+            (out_dir / (dup_path.name + ".meta.json")).write_text(json.dumps(side_copy, ensure_ascii=False), encoding="utf-8")
+            r_dedup = tools.execute_tool(ctrl, "deduplicate_adsorption_configurations", {"input_dir": "ads_CO"})
+            self.assertTrue(r_dedup["ok"], r_dedup)
+            self.assertEqual(r_dedup["data"]["input_count"], len(cands) + 1)
+            self.assertEqual(r_dedup["data"]["unique_count"], len(cands))
+            self.assertEqual(r_dedup["data"]["duplicate_count"], 1)
+            multi_members = [cl for cl in r_dedup["data"]["clusters"] if len(cl["members"]) > 1]
+            self.assertEqual(len(multi_members), 1)
+            self.assertTrue(any("COPY_of_M001.vasp" in m for m in multi_members[0]["members"]))
+            # 显式 files + adsorbate_indices 也支持
+            r_dedup2 = tools.execute_tool(ctrl, "deduplicate_adsorption_configurations", {
+                "files": [c0["relative_file"], Path(c0["relative_file"]).parent.joinpath("COPY_of_M001.vasp").as_posix()],
+                "adsorbate_indices": "65-66",
+            })
+            self.assertTrue(r_dedup2["ok"], r_dedup2)
+            self.assertEqual(r_dedup2["data"]["unique_count"], 1)
+            self.assertEqual(r_dedup2["data"]["duplicate_count"], 1)
+            # 工作流进度：吸附构型构建 / 空间拓扑步骤可被对应工具推进
+            tracker = WorkflowProgressTracker({"steps": [
+                {"id": "s0", "title": "识别不等效吸附位点", "agent": "吸附构型构建", "type": "process"},
+                {"id": "s1", "title": "遍历构建吸附构型", "agent": "吸附构型构建", "type": "process"},
+                {"id": "s2", "title": "空间拓扑校验与去重", "agent": "模型审查", "type": "decision"},
+            ]})
+            tracker.record_tool("find_inequivalent_adsorption_sites", {}, {"ok": True, "message": "ok"})
+            tracker.record_tool("enumerate_adsorption_configurations", {}, {"ok": True, "message": "ok"})
+            tracker.record_tool("analyze_structure_topology", {}, {"ok": True, "message": "ok"})
+            self.assertEqual([s["status"] for s in tracker.steps], ["done", "done", "done"])
 
 
 if __name__ == "__main__":

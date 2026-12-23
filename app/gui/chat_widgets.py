@@ -46,6 +46,10 @@ TOOL_DISPLAY_NAMES: dict[str, str] = {
     "list_molecules": "列出分子模板",
     "build_molecule": "生成分子",
     "find_adsorption_sites": "识别吸附位点",
+    "find_inequivalent_adsorption_sites": "识别不等效吸附位点",
+    "enumerate_adsorption_configurations": "遍历构建吸附构型",
+    "analyze_structure_topology": "空间结构拓扑分析",
+    "deduplicate_adsorption_configurations": "吸附构型近重复归并",
     "add_adsorbate": "添加吸附物",
     "add_atom": "添加原子",
     "delete_atoms": "删除原子",
@@ -104,6 +108,8 @@ _SUMMARY_KEYS = (
     "cod_id", "id", "output", "output_format", "target_format", "preset", "durations_ps", "fmax", "max_steps",
     "melting_temperature", "timestep_fs", "source", "elements", "formula", "category",
     "rmax", "dr", "pairs", "partial", "steps", "stages", "preparation_temperature", "equilibration_temperature",
+    "site_types", "site_type", "modes", "anchor_elements", "multi_pairs", "max_models", "roll_angles",
+    "dedupe_tolerance", "adsorbate_indices", "input_dir", "tol", "bond_factor", "open_count",
 )
 
 
@@ -963,6 +969,8 @@ class WelcomeBlock(QFrame):
             lines = [
                 f"当前模型：<b>{html.escape(model_name)}</b>。我是专注建模与审查的主控智能体：可完成 <b>晶体获取 / 切面扩胞 / 吸附 / 异质结 / NEB 插点 / 模型审查 / 计算路径构建</b>，并展示思考与每次工具调用、实时更新 3D 视图。",
                 "• <b>表面建模</b>：从 MP-CIF 库取 Cu 体相 CIF，切 Cu(111) 4×4（真空 18 Å，固定底部 2 层），在中心位点吸附一个 CO 并审查模型",
+                "• <b>吸附构型构建智能体</b>：识别 spglib 对称性/局部配位环境不等效吸附位点（top/bridge/hollow fcc/hcp/hollow4），遍历吸附物单位点与多位点（双齿）模式构建尽可能全面且多样化的构型库；空间拓扑工具校验键长/键角/成键并去除近似重复构型",
+                "• <b>空间结构拓扑</b>：analyze_structure_topology 计算成键图、键长/键角、配位、环秩与 WL 拓扑哈希，并校验吸附物内部成键模板、表面成键接触与穿入基底等问题；deduplicate_adsorption_configurations 可对候选库去重归并",
                 "• <b>模型审查</b>：核查间距/重叠、成键与键长、吸附物内部键角、锚定接触与位点一致性、吸附约束（a/b ≥ 10 Å、真空 ≥ 15 Å、镜像距离 > 5 Å）、固定原子等；也可做几何测量、成键分析、对称性分析与结构对比",
                 "• <b>数据检索与格式转换</b>：MP 库没有的 CIF 可用 COD 在线检索（cod_search → cod_import_cif）或本地补充库（CoRE-COFs / Crystal_structures：local_structure_search → local_structure_import）；convert_structure 支持 CIF / POSCAR / XSD / CAR / ARC / XYZ / PDB 互转",
                 "• <b>CHGNet 与非晶</b>：chgnet_relax / chgnet_bulk（默认 fmax=0.05 eV/Å）/ chgnet_single_point 三个内置计算器工具；非晶构建智能体按五段首尾连接熔融-淬火 AIMD 协议（Preparation → Melting → Melting plateau → Quenching → Equilibration）构建非晶结构，温度/步长/步数等参数可自由修改；calculate_rdf 计算 RDF（支持立方/非立方周期晶胞）评估非晶状态",

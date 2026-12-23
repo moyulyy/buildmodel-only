@@ -31,6 +31,7 @@ HELP_TEXT = """离线命令模式支持以下常用指令（自然语言，参�
 • 本地补充结构库：`本地结构检索 UiO-66`、`本地结构导入 crystal:MOFs/UiO/UiO-66.cif`
 • 径向分布函数 RDF：`RDF`（分析当前活动文档）、`RDF <结构文件路径>`、`RDF rmax=10`（评估非晶/无序状态，支持立方/非立方周期晶胞，输出 CSV/PNG）
 • CHGNet / 非晶：请通过顶部「智能体」自然语言对话调用 `chgnet_relax` / `chgnet_bulk` / `chgnet_single_point` / `plan_amorphous_protocol` / `build_amorphous_structure`
+• 吸附构型构建 / 空间拓扑：请通过顶部「智能体」自然语言对话调用 `find_inequivalent_adsorption_sites` / `enumerate_adsorption_configurations` / `analyze_structure_topology` / `deduplicate_adsorption_configurations`（如“对 COOH 遍历不等效位点的单位点/多位点吸附构型并去重”）
 没有匹配到的指令会显示本帮助。配置 LLM（右上角设置 → 模型服务）后可用任意自然语言对话。"""
 
 

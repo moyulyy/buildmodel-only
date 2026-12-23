@@ -27,12 +27,15 @@ AGENT_SPECS: dict[str, dict[str, Any]] = {
             "全部建模、审查与数据工具（MP-CIF 取体相 / COD 在线检索 / 本地补充结构库 / 格式互转（CIF·POSCAR·XSD·CAR·XYZ·PDB）/ "
             "切晶面 / 超胞 / 晶格编辑 / 吸附位点与吸附物 / 原子增删改查 / 固定与切分 / 平移旋转 / 折叠晶胞 / 分子生成 / "
             "异质结与晶格匹配 / NEB 插点 / 水盒子 / 模型审查 / slab 指标 / 成键分析 / 对称性 / 几何测量 / 结构对比 / "
-            "CHGNet 弛豫·体相优化·单点能 / 五段非晶熔融-淬火 AIMD / 3D 截图 / 流程图 / 计算路径目录（task-files/））"
+            "CHGNet 弛豫·体相优化·单点能 / 五段非晶熔融-淬火 AIMD / 3D 截图 / 流程图 / 计算路径目录（task-files/）/ "
+            "不等效吸附位点识别 / 吸附构型遍历构建（单/多位点）/ 空间结构拓扑计算与校验 / 吸附构型近似重复归并）"
         ),
         "prompt_note": (
             "统一主控建模智能体提示词：以「MP-CIF / COD / 本地补充库取体相 → 格式互转 → 切面/扩胞/固定/吸附 → "
             "模型审查 → 保存 → 路径目录」为标准建模流程；本地 MP 找不到 CIF 时使用 COD 在线检索或本地补充库；"
             "三个 CHGNet 工具（relax 默认 fmax=0.05 / bulk / single_point）串行后台执行；非晶构建采用五段首尾连接熔融-淬火 AIMD 协议并严格校验参数；"
+            "吸附构型构建智能体先识别对称性不等效位点（top/bridge/hollow fcc/hcp/hollow4 与局部配位环境），再遍历单位点/多位点（双齿）模式生成多样化吸附构型，"
+            "用空间拓扑计算校验键长/键角/成键/重叠/穿入基底并基于拓扑+局部几何描述符去除近似重复构型；"
             "强调吸附体系硬性约束（a/b ≥ 10 Å、真空 ≥ 15 Å、镜像距离 > 5 Å）、建完模型必须审查并修复 ❌ 问题；计划模式只读并用 present_workflow 输出泳道流程图。"
         ),
     },
@@ -55,8 +58,19 @@ AGENT_SPECS: dict[str, dict[str, Any]] = {
         "temperature": 0.2,
         "max_tokens": 4096,
         "max_tool_rounds": 8,
-        "tools": "cleave_surface / list_surface_terminations / build_supercell / modify_lattice / find_adsorption_sites / add_adsorbate",
+        "tools": "cleave_surface / list_surface_terminations / build_supercell / modify_lattice / find_adsorption_sites / find_inequivalent_adsorption_sites / add_adsorbate",
         "prompt_note": "工具层强制吸附体系约束：表面 a、b ≥ 10 Å（特殊允许 8–10 Å，< 8 Å 不允许）；c 方向真空 ≥ 15 Å；吸附物与其周期镜像最小距离 > 5 Å。",
+    },
+    "adsorbate": {
+        "name": "吸附构型构建智能体",
+        "desc": "枚举表面不等效吸附位点（top/bridge/hollow fcc/hcp/hollow4 与局部配位环境），遍历吸附物单位点/多位点（双齿）结合模式构建尽可能全面且多样化的吸附构型；用空间拓扑计算校验键长/键角/成键合理性，并基于 WL 拓扑哈希+局部几何描述符去除近似重复构型。",
+        "model": "",
+        "reasoning_effort": "high",
+        "temperature": 0.2,
+        "max_tokens": 8192,
+        "max_tool_rounds": 30,
+        "tools": "find_inequivalent_adsorption_sites / enumerate_adsorption_configurations / analyze_structure_topology / deduplicate_adsorption_configurations / find_adsorption_sites / add_adsorbate / audit_model / inspect_slab / analyze_bonds / compare_structures / open_structure",
+        "prompt_note": "先确认基底 slab 满足吸附体系约束（a/b≥10 Å、真空≥15 Å）；用 find_inequivalent_adsorption_sites 查看基于 spglib 对称性/局部配位环境的不等效位点类（含 top/bridge/hollow fcc/hcp/hollow4、倍数、配位顶层原子与近邻环境）；用 enumerate_adsorption_configurations 遍历单位点（各非等价重原子锚定环境 × 不等效位点）与多位点/双齿（重原子锚定对 × 对称不等效位点对、双向对应、roll 取向角），工具自动校验吸附约束与空间拓扑（内部成键与模板一致、键长/键角、重叠/过短键、吸附接触、不穿入基底），再用 WL 拓扑哈希+局部几何描述符去重并按位点/模式/锚定原子分组保证多样性，默认输出 POSCAR 与 sidecar/summary 并打开首个候选；需要更细检查时用 analyze_structure_topology（可指定候选文件或吸附物原子序号），对已有候选目录可用 deduplicate_adsorption_configurations 归并近似重复；最终用 audit_model/inspect_slab 复核并汇报不等效位点类、单/多位点模式覆盖、校验与去重统计、输出目录与候选清单。",
     },
     "hetero": {
         "name": "异质结与过渡态智能体",

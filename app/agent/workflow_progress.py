@@ -38,6 +38,8 @@ TOOL_CATEGORY: dict[str, str | None] = {
     "cleave_surface": "modeling", "list_surface_terminations": "modeling", "build_supercell": "modeling",
     "modify_lattice": "modeling", "redefine_lattice": "modeling", "flip_vacuum": "modeling",
     "center_slab": "modeling", "orient_standard": "modeling", "find_adsorption_sites": "modeling",
+    "find_inequivalent_adsorption_sites": "adsorbate", "enumerate_adsorption_configurations": "adsorbate",
+    "analyze_structure_topology": "topology", "deduplicate_adsorption_configurations": "topology",
     "add_adsorbate": "modeling", "add_atom": "modeling", "delete_atoms": "modeling",
     "modify_atoms": "modeling", "fix_atoms": "modeling", "unfix_atoms": "modeling",
     "build_molecule": "modeling", "hetero_stack": "modeling", "lattice_match": "modeling",
@@ -62,6 +64,14 @@ CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
     "chgnet_single_point": ("单点", "single_point", "singlepoint", "单点能", "chgnet_single_point"),
     "amorphous": ("非晶", "amorphous", "熔融", "淬火", "aimd", "五段", "非晶构建"),
     "rdf": ("rdf", "径向分布", "g(r)", "配位数", "非晶评估", "非晶状态"),
+    "adsorbate": (
+        "吸附构型", "不等效位点", "不等效吸附", "多位点", "单位点", "双齿", "构型遍历", "吸附模型",
+        "enumerate_adsorption", "find_inequivalent", "吸附位点", "吸附构型构建",
+    ),
+    "topology": (
+        "拓扑", "空间结构拓扑", "键长", "键角", "成键校验", "analyze_structure_topology",
+        "去重", "近似重复", "deduplicate", "构型去重",
+    ),
     "path": ("路径", "目录", "create_directory", "create_directories", "build_calculation_paths", "task-files", "文件夹"),
     "save": ("保存", "save_structure", "写入", "导出", "poscar"),
     "modeling": (
@@ -89,6 +99,10 @@ TOOL_SPECIFIC_KEYWORDS: dict[str, tuple[str, ...]] = {
     "chgnet_single_point": ("单点", "single_point", "singlepoint", "能量"),
     "build_amorphous_structure": ("非晶", "amorphous", "熔融", "淬火", "aimd", "构建非晶"),
     "calculate_rdf": ("rdf", "径向分布", "g(r)", "配位数", "非晶评估", "非晶状态"),
+    "find_inequivalent_adsorption_sites": ("不等效", "位点", "find_inequivalent", "吸附位点", "对称性"),
+    "enumerate_adsorption_configurations": ("吸附构型", "遍历", "构型", "单/多位点", "enumerate_adsorption", "吸附模型"),
+    "analyze_structure_topology": ("拓扑", "空间结构", "键长", "键角", "成键", "analyze_structure_topology", "校验"),
+    "deduplicate_adsorption_configurations": ("去重", "近似重复", "归并", "deduplicate", "构型库", "候选"),
     "get_directory_tree": ("目录", "环境", "路径", "get_directory_tree"),
     "create_directory": ("目录", "路径", "create_directory", "文件夹", "mkdir"),
     "create_directories": ("目录", "路径", "批量", "create_directories", "文件夹"),
@@ -127,6 +141,8 @@ CATEGORY_AGENT_HINTS: dict[str, tuple[str, ...]] = {
     "chgnet_single_point": ("chgnet", "单点", "计算"),
     "amorphous": ("非晶", "amorphous", "aimd", "计算"),
     "rdf": ("非晶", "amorphous", "rdf", "分析", "模型审查"),
+    "adsorbate": ("吸附", "adsorbate", "建模", "表面建模", "主控"),
+    "topology": ("审查", "拓扑", "模型审查", "吸附", "分析", "主控", "建模"),
     "path": ("路径", "path"),
     "save": ("路径", "path", "保存"),
     "modeling": ("建模", "表面建模", "建模工具"),
@@ -139,6 +155,7 @@ _READONLY_REQUIRED_EXCLUDE = {
     "get_directory_tree", "check_path_exists", "mp_library_info",
     "inspect_slab", "analyze_bonds", "analyze_symmetry", "measure_geometry", "compare_structures",
     "cod_search", "local_structure_library_info", "local_structure_search", "plan_amorphous_protocol",
+    "find_inequivalent_adsorption_sites", "analyze_structure_topology", "deduplicate_adsorption_configurations",
 }
 
 
@@ -300,6 +317,10 @@ class WorkflowProgressTracker:
         if cat == "amorphous" and explicit == 0 and agent and not any(k in agent for k in ("非晶", "amorphous", "aimd")):
             return 0
         if cat == "rdf" and explicit == 0 and agent and not any(h in agent for h in CATEGORY_AGENT_HINTS.get("rdf", ())):
+            return 0
+        if cat == "adsorbate" and explicit == 0 and agent and not any(h in agent for h in CATEGORY_AGENT_HINTS.get("adsorbate", ())):
+            return 0
+        if cat == "topology" and explicit == 0 and agent and not any(h in agent for h in CATEGORY_AGENT_HINTS.get("topology", ())):
             return 0
         if cat in ("chgnet_relax", "chgnet_bulk", "chgnet_single_point") and explicit == 0 and agent and "chgnet" not in agent:
             # 放宽：步骤 agent 为计算/主控/建模也可匹配（避免用户流程未写 CHGNet 泳道）

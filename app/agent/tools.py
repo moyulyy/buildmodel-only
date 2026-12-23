@@ -1227,3 +1227,4 @@ from . import specialist_tools  # noqa: E402,F401
 from . import modeling_tools  # noqa: E402,F401
 from . import chgnet_tools  # noqa: E402,F401
 from . import data_tools  # noqa: E402,F401
+from . import adsorbate_tools  # noqa: E402,F401
